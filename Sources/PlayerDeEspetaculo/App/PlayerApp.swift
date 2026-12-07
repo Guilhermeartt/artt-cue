@@ -9,6 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        InputLog.startIfRequested()
+        MainActor.assumeIsolated { HotkeyGuard.install() }
         let args = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") && ($0.hasSuffix(".espetaculo") || $0.hasSuffix(".sesx")) }
         pendingURLs += args.map { URL(fileURLWithPath: $0) }
         openPendingSoon()
@@ -41,6 +43,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct PlayerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var model = AppModel()
+    @AppStorage(DashboardPrefs.panel) private var panelOn = true
+    @AppStorage(DashboardPrefs.current) private var showCurrent = true
+    @AppStorage(DashboardPrefs.next) private var showNext = true
+    @AppStorage(DashboardPrefs.show) private var showShow = true
 
     var body: some Scene {
         Window("ARTT Cue", id: "main") {
@@ -79,6 +85,13 @@ struct PlayerApp: App {
                 Button("Trilhas mais altas") { model.timeline?.changeTrackHeight(by: 1.2) }.keyboardShortcut("=", modifiers: [.command, .option])
                 Button("Trilhas mais baixas") { model.timeline?.changeTrackHeight(by: 1 / 1.2) }.keyboardShortcut("-", modifiers: [.command, .option])
                 Button("Ajustar trilhas à janela") { model.timeline?.fitTracks() }
+                Divider()
+                Toggle("Painel de andamento", isOn: $panelOn).keyboardShortcut("p", modifiers: [.command, .option])
+                Menu("Quadros do painel") {
+                    Toggle("Música atual", isOn: $showCurrent)
+                    Toggle("A seguir", isOn: $showNext)
+                    Toggle("Espetáculo", isOn: $showShow)
+                }
                 Divider()
                 Button("Agulha B: música anterior (⌥← ou ⌘←)") { model.moveCue(forward: false) }
                 Button("Agulha B: próxima música (⌥→ ou ⌘→)") { model.moveCue(forward: true) }

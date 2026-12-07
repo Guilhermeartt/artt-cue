@@ -1048,8 +1048,11 @@ final class TimelineNSView: NSView {
             dx *= 10
             dy *= 10
         }
-        // ⇧ + roda, ou roda sobre a régua/vista geral: rolagem horizontal.
-        if event.modifierFlags.contains(.shift) || p.y < rulerHeight || p.y >= tracksBottom {
+        // ⇧ + roda, roda sobre a régua/vista geral, ou roda comum (mouse, botão giratório de
+        // controle externo) quando as faixas cabem inteiras na altura: rolagem horizontal.
+        let fitsVertically = CGFloat(project?.tracks.count ?? 0) * trackHeight + 20 <= tracksAreaHeight
+        let plainWheel = !event.hasPreciseScrollingDeltas && event.scrollingDeltaX == 0 && fitsVertically
+        if plainWheel || event.modifierFlags.contains(.shift) || p.y < rulerHeight || p.y >= tracksBottom {
             if dx == 0 { dx = dy }
             dy = 0
         }

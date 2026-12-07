@@ -401,12 +401,62 @@ final class AppModel: ObservableObject {
     // MARK: Teclado
 
     private func installKeyMonitor() {
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
             guard let self else { return event }
             // O monitor local roda na thread principal; a caixa só atravessa o isolamento.
             let box = EventBox(event: event)
-            return MainActor.assumeIsolated { EventBox(event: self.handleKey(box.event!)) }.event
+            return MainActor.assumeIsolated {
+                let e = box.event!
+                switch e.type {
+                case .keyDown:
+                    self.lastCommandDown = -1 // ⌘ seguido de tecla é atalho, não o aperto do botão
+                    return EventBox(event: self.handleKey(e))
+                case .keyUp: return EventBox(event: self.handleControlArrowUp(e))
+                default:
+                    if e.keyCode == 59 || e.keyCode == 62, e.modifierFlags.contains(.control) { self.lastControlDown = e.timestamp }
+                    self.handleLoneCommand(e)
+                    return EventBox(event: e)
+                }
+            }.event
         }
+    }
+
+    /// Controle Bluetooth de navegação (MINI_KEYBOARD): manda ⌃← / ⌃→ para "trocar de área de
+    /// trabalho". Mesmo com o atalho do macOS desligado, o sistema retém o aperto da seta e o app
+    /// só recebe "⌃ aperta, ⌃ solta, seta solta" em poucos milissegundos. Esse padrão vira zoom.
+    /// Se o aperto chegar (⌃← / ⌃→ de verdade), o zoom já foi feito em handleKey e o soltar é ignorado.
+    private var lastControlDown: TimeInterval = -1
+    private var arrowDownSeen: Set<UInt16> = []
+
+    /// Aperto do botão giratório do mesmo controle: manda só ⌘, apertado e solto em poucos
+    /// milissegundos, sem outra tecla no meio. Vira "Ver tudo" (a timeline inteira na tela).
+    /// Um ⌘ sozinho no teclado comum, solto em menos de 0,15 s, faz o mesmo (só muda a vista).
+    private var lastCommandDown: TimeInterval = -1
+
+    private func handleLoneCommand(_ event: NSEvent) {
+        guard event.keyCode == 55 || event.keyCode == 54 else { lastCommandDown = -1; return }
+        let others: NSEvent.ModifierFlags = [.option, .control, .shift]
+        if event.modifierFlags.contains(.command) {
+            lastCommandDown = event.modifierFlags.intersection(others).isEmpty ? event.timestamp : -1
+            return
+        }
+        defer { lastCommandDown = -1 }
+        guard lastCommandDown >= 0, event.timestamp - lastCommandDown < 0.15 else { return }
+        guard NSApp.modalWindow == nil, let w = event.window ?? NSApp.keyWindow, w === timeline?.window,
+              w.attachedSheet == nil, !(w.firstResponder is NSText) else { return }
+        timeline?.zoomToFit()
+    }
+
+    private func handleControlArrowUp(_ event: NSEvent) -> NSEvent? {
+        let key = event.keyCode
+        guard key == 123 || key == 124 else { return event }
+        if arrowDownSeen.remove(key) != nil { return event }
+        guard event.timestamp - lastControlDown < 0.25 else { return event }
+        guard NSApp.modalWindow == nil, let w = event.window ?? NSApp.keyWindow, w === timeline?.window,
+              w.attachedSheet == nil, !(w.firstResponder is NSText) else { return event }
+        lastControlDown = -1
+        timeline?.zoom(by: key == 124 ? 1.25 : 0.8)
+        return nil
     }
 
     private struct EventBox: @unchecked Sendable { let event: NSEvent? }
@@ -418,8 +468,8 @@ final class AppModel: ObservableObject {
         // "Tocar B" não tem tecla, a pedido do usuário: só o botão da tela.
         let handled: Bool
         switch key {
-        case 49: handled = mods.isEmpty || mods == .shift
-        case 123, 124: handled = mods == .option || mods == .command
+        case 49: handled = mods.isEmpty || mods == .shift || mods == .command
+        case 123, 124: handled = mods == .option || mods == .command || mods == .control
         case 53: handled = mods.isEmpty && cue != nil
         default: handled = false
         }
@@ -429,11 +479,22 @@ final class AppModel: ObservableObject {
         guard let w = event.window ?? NSApp.keyWindow, w === timeline?.window, w.attachedSheet == nil else { return event }
         if w.firstResponder is NSText { return event }
         switch key {
+        case 49 where mods == .command:
+            // ⌘Espaço: aperto do botão giratório do controle de navegação → Ver tudo.
+            // O Spotlight fica desligado enquanto o app está na frente (HotkeyGuard).
+            if !event.isARepeat { timeline?.zoomToFit() }
         case 49:
             if event.isARepeat { return nil } // segurar o espaço não repete a alternância
             togglePlay()
         case 123, 124:
-            moveCue(forward: key == 124)
+            arrowDownSeen.insert(key)
+            if mods == .control {
+                // ⌃← / ⌃→: zoom (é o que o controle Bluetooth de navegação manda; só chega
+                // ao app com o atalho "Mover um espaço" do macOS desligado). Nunca mexe no som.
+                timeline?.zoom(by: key == 124 ? 1.25 : 0.8)
+            } else {
+                moveCue(forward: key == 124)
+            }
         case 53:
             // Esc: primeiro cancela gesto ou seleção (timeline); sem eles, limpa a agulha B.
             if timeline?.isRulerDragging == true || !selectedClips.isEmpty || selectedLink != nil { return event }

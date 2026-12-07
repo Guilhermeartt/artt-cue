@@ -315,8 +315,23 @@ struct SongListPanel: View {
 
 struct InspectorPanel: View {
     @EnvironmentObject var model: AppModel
+    @AppStorage(DashboardPrefs.panel) private var panelOn = true
 
     var body: some View {
+        VStack(spacing: 0) {
+            if panelOn {
+                ShowDashboard()
+                    .padding(.horizontal, 12)
+                    .padding(.top, 12)
+                    .padding(.bottom, 10)
+                Divider()
+            }
+            inspector
+        }
+        .background(Color(white: 0.11))
+    }
+
+    private var inspector: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if let songID = model.selectedLink, let i = model.project.songIndex(songID), i < model.project.songs.count - 1 {
@@ -338,13 +353,13 @@ struct InspectorPanel: View {
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(Color(white: 0.11))
         .onSubmit { model.focusTimeline() }
     }
 }
 
 struct ProjectInfo: View {
     @EnvironmentObject var model: AppModel
+    @AppStorage(DashboardPrefs.panel) private var panelOn = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -363,6 +378,9 @@ struct ProjectInfo: View {
                 let blocking = o.report.blocking.count
                 Button(blocking > 0 ? "Relatório de compatibilidade (\(blocking) alerta(s))" : "Relatório de compatibilidade") { model.showReport = true }
                 Button("Atualizar do Audition…") { model.updateFromAudition() }
+            }
+            if !panelOn {
+                Button("Mostrar painel de andamento (⌥⌘P)") { panelOn = true }
             }
             Divider()
             Text("Clique na barra do nome de um clipe (ou na lista Sequência) para ajustar cor, ganho e volume; clique numa ligação entre músicas para escolher a transição.")
@@ -797,10 +815,13 @@ struct ShortcutsSheet: View {
             ("← / →", "Rola um quarto de tela (com ⇧: uma tela)"),
             ("Home / End", "Início / fim do espetáculo"),
             ("↑ / ↓", "Rola as trilhas"),
-            ("Roda ou trackpad", "Rola; ⇧ + roda, ou roda sobre a régua, rola na horizontal"),
+            ("Roda ou trackpad", "Rola; roda comum (mouse, botão giratório), ⇧ + roda ou roda sobre a régua rolam na horizontal"),
             ("⌘ ou ⌥ + roda, pinça", "Zoom no ponto do mouse"),
+            ("⌃← / ⌃→", "Zoom (controle Bluetooth de navegação; desligue o atalho \"Mover um espaço\" do macOS)"),
             ("⌘= / ⌘−", "Aproximar / afastar (na agulha, se ela estiver na vista)"),
             ("⌘0", "Ver tudo e ajustar a altura das trilhas"),
+            ("⌥⌘P", "Mostrar ou ocultar o painel de andamento (barra da direita)"),
+            ("⌘Espaço · apertar o botão giratório", "Ver tudo (no app, o Spotlight fica desligado)"),
             ("⌥⌘= / ⌥⌘−", "Trilhas mais altas / mais baixas"),
             ("Vista geral (faixa de baixo)", "Clique ou arraste para levar a vista até lá"),
             ("Duplo clique na barra do nome ou na música", "Enquadra o clipe ou a música"),
