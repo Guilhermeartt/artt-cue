@@ -29,6 +29,10 @@ O nome vem de *cue*, a deixa do teatro: o sinal combinado para a próxima músic
 
 A interface está em português do Brasil.
 
+## Baixar
+
+Baixe o app pronto na página de [releases](https://github.com/Guilhermeartt/artt-cue/releases/latest) (Mac com Apple Silicon, macOS 15+). Na primeira vez, clique com o botão direito no app e escolha **Abrir**: ele tem assinatura ad hoc, sem notarização da Apple.
+
 ## Requisitos
 
 - macOS 15 ou mais recente.
@@ -112,4 +116,4 @@ Sugestões e correções são bem-vindas: abra uma *issue* ou um *pull request*.
 - Imports and re-syncs **Adobe Audition multitrack sessions (`.sesx`)**, with a compatibility report.
 - Lightweight: `AVAudioEngine` with a custom real-time mixer; about 3–8% CPU while playing on Apple Silicon.
 
-Build with `./build_app.sh` (Swift 6 Command Line Tools are enough; Xcode optional) on macOS 15+. The UI is in Brazilian Portuguese. Licensed under MIT.
+Download the app from [Releases](https://github.com/Guilhermeartt/artt-cue/releases/latest) (Apple Silicon, right-click › Open the first time), or build with `./build_app.sh` (Swift 6 Command Line Tools are enough; Xcode optional) on macOS 15+. The UI is in Brazilian Portuguese. Licensed under MIT.
