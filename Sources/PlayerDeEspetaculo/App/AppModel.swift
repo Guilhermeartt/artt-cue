@@ -6,6 +6,8 @@ import PlayerCore
 
 enum TransportStatus: Equatable {
     case empty, preparing, ready, playing, paused, finished
+    /// Parou numa parada do roteiro e espera o operador.
+    case waiting
     case failed(String)
     case outputLost(String)
 
@@ -17,6 +19,7 @@ enum TransportStatus: Equatable {
         case .playing: return "Tocando"
         case .paused: return "Pausado"
         case .finished: return "Fim"
+        case .waiting: return "Espera"
         case .failed: return "Falha"
         case .outputLost: return "Saída perdida"
         }
@@ -56,6 +59,29 @@ final class AppModel: ObservableObject {
     @Published var selectedClips: Set<UUID> = []
     @Published var selectedLink: UUID?
     @Published var selectedPoint: UUID?
+    /// Anotação do roteiro selecionada (editada no painel da direita).
+    @Published var selectedNote: UUID?
+    /// Pedido para o editor da anotação pôr o cursor no texto (anotação recém-criada).
+    @Published var focusNoteText: UUID?
+    /// Faixa do roteiro embaixo das trilhas (liga e desliga em Roteiro › Mostrar faixa, ⌥⌘R).
+    /// Respeitar as paradas do roteiro (situações que param a música e esperam o operador).
+    @Published var holdsEnabled: Bool = UserDefaults.standard.object(forKey: "roteiro.paradas") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(holdsEnabled, forKey: "roteiro.paradas")
+            syncHolds()
+            timeline?.notesDidChange()
+        }
+    }
+    /// Anotação em que a reprodução parou e espera o operador.
+    @Published var waitingNote: UUID?
+    /// Paradas entregues ao motor (tempos), para o "a seguir".
+    private(set) var holdTimes: [Int64] = []
+    @Published var showNotesLane: Bool = UserDefaults.standard.object(forKey: "timeline.roteiro") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(showNotesLane, forKey: "timeline.roteiro")
+            timeline?.notesLaneChanged()
+        }
+    }
     @Published var volumeMode = false
     @Published var follow = true
     @Published private(set) var transport: TransportStatus = .empty
@@ -66,6 +92,7 @@ final class AppModel: ObservableObject {
     @Published var showReport = false
     @Published var showMediaSheet = false
     @Published var showShortcuts = false
+    @Published var showNoteTags = false
     @Published var updatePlan: SessionUpdatePlan?
     /// Agulha B (pista B, estilo mesa de DJ): ponto preparado que não mexe no som até "Tocar B".
     /// Estado da sessão de trabalho: não entra no arquivo nem no desfazer.
@@ -97,6 +124,7 @@ final class AppModel: ObservableObject {
         engine.configurationChanged = { [weak self] in self?.handleEngineConfigurationChange() }
         refreshOutputs()
         engine.install(project: project)
+        syncHolds()
         startEngine()
         installKeyMonitor()
         let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
@@ -158,6 +186,7 @@ final class AppModel: ObservableObject {
         }
         engine.play()
         transport = .playing
+        waitingNote = nil
     }
 
     func pause() {
@@ -173,7 +202,8 @@ final class AppModel: ObservableObject {
         lastActive = []
         clock.position = min(t, project.duration)
         clock.publishLive()
-        if transport == .finished { transport = .paused }
+        if transport == .finished || transport == .waiting { transport = .paused }
+        waitingNote = nil
         timeline?.updatePlayhead(force: true)
     }
 
@@ -283,7 +313,13 @@ final class AppModel: ObservableObject {
         if engine.shared.finished.load(ordering: .relaxed) && transport == .playing {
             transport = .finished
         } else if transport == .playing && !isPlaying {
-            transport = .paused
+            if let h = engine.heldAt {
+                // Parada do roteiro: o motor parou sozinho no ponto exato e espera o operador.
+                waitingNote = project.timedNotes().first { $0.time == h && project.noteStops($0.note) }?.note.id
+                transport = .waiting
+            } else {
+                transport = .paused
+            }
         }
         // Medidor
         let (l, r, c) = engine.takePeaks()
@@ -341,6 +377,7 @@ final class AppModel: ObservableObject {
         }
         let n = upcoming[i]
         var s = "a seguir: \(n.name) · em \(Timecode.format(project.seconds(n.start - pos), centis: false))"
+        if holdTimes.contains(where: { $0 > pos && $0 <= n.start }) { s += " · ⏸ espera o operador" }
         if project.mode == .sequence, i > 0, let prev = upcoming[i - 1].songID {
             let l = project.link(from: prev) ?? Link(fromSongID: prev)
             switch l.kind {
@@ -497,7 +534,7 @@ final class AppModel: ObservableObject {
             }
         case 53:
             // Esc: primeiro cancela gesto ou seleção (timeline); sem eles, limpa a agulha B.
-            if timeline?.isRulerDragging == true || !selectedClips.isEmpty || selectedLink != nil { return event }
+            if timeline?.isRulerDragging == true || !selectedClips.isEmpty || selectedLink != nil || selectedNote != nil { return event }
             clearCue()
         default:
             return event
@@ -518,6 +555,7 @@ final class AppModel: ObservableObject {
         var p = project
         body(&p)
         if p.mode == .sequence { p.applySequenceLayout() }
+        p.reanchorNotes(previous: project)
         commit(p)
     }
 
@@ -572,10 +610,12 @@ final class AppModel: ObservableObject {
 
     private func projectChanged() {
         engine.install(project: project)
+        syncHolds()
         silencedNow = [] // plano novo: a máscara da troca anterior deixa de valer no motor
         for m in project.media where m.frames > 0 { waveforms.request(path: m.path) }
         selectedClips = selectedClips.filter { project.clip($0) != nil }
         if let l = selectedLink, project.song(l) == nil { selectedLink = nil }
+        if let n = selectedNote, !project.noteList.contains(where: { $0.id == n }) { selectedNote = nil }
         lastActive = []
         rebuildUpcoming()
         if let c = cue, c > project.duration { cue = nil }
@@ -584,6 +624,7 @@ final class AppModel: ObservableObject {
 
     private func setProject(_ p: Project, url: URL?) {
         pause()
+        waitingNote = nil
         project = p
         fileURL = url
         dirty = url == nil && !p.clips.isEmpty
@@ -594,6 +635,7 @@ final class AppModel: ObservableObject {
         selectedClips = []
         selectedLink = nil
         selectedPoint = nil
+        selectedNote = nil
         engine.seek(to: 0)
         clock.position = 0
         clock.publishLive()
@@ -1016,6 +1058,301 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // MARK: Roteiro (anotações no tempo)
+
+    /// Alteração só do roteiro: vale tocando e não mexe no som (o motor não é reinstalado).
+    func editNotes(_ body: (inout Project) -> Void) {
+        pushUndo()
+        var p = project
+        body(&p)
+        commitNotes(p)
+    }
+
+    private func commitNotes(_ p: Project) {
+        project = p
+        dirty = true
+        syncHolds()
+        if let n = selectedNote, !p.noteList.contains(where: { $0.id == n }) { selectedNote = nil }
+        timeline?.notesDidChange()
+    }
+
+    func note(_ id: UUID) -> ShowNote? { project.noteList.first { $0.id == id } }
+
+    /// Entrega ao motor os pontos em que a música para e espera (nenhum, se as paradas estão desligadas).
+    func syncHolds() {
+        holdTimes = holdsEnabled ? project.holdTimes() : []
+        engine.setHolds(holdTimes)
+    }
+
+    /// Texto da espera: "⏸ Deixa · quando a Clara sai — espaço continua".
+    var waitingText: String? {
+        guard transport == .waiting else { return nil }
+        guard let id = waitingNote, let n = note(id) else { return "⏸ Parada do roteiro — espaço continua" }
+        let chip = project.noteChip(n)
+        let body = [chip, n.text.isEmpty ? nil : n.text].compactMap { $0 }.joined(separator: " · ")
+        return "⏸ \(body.isEmpty ? "Parada do roteiro" : body) — espaço continua"
+    }
+
+    /// Esta anotação para a música e espera? Guarda a escolha só quando difere do padrão da situação.
+    func setNoteStop(_ id: UUID, _ stops: Bool) {
+        guard var n = note(id) else { return }
+        n.stop = stops == project.defaultStops(n) ? nil : stops
+        guard n != note(id) else { return }
+        editNotes { p in
+            if let i = p.noteList.firstIndex(where: { $0.id == id }) { p.noteList[i] = n }
+        }
+    }
+
+    func setNoteTagStops(_ id: String, _ stops: Bool) {
+        guard let t = project.noteTag(id), t.isCustom, t.stopsByDefault != stops else { return }
+        editNotes { $0.updateNoteTag(id, stops: stops) }
+    }
+
+    func selectNote(_ id: UUID?) {
+        selectedClips = []
+        selectedLink = nil
+        selectedPoint = nil
+        selectedNote = id
+        if focusNoteText != id { focusNoteText = nil }
+        timeline?.needsDisplay = true
+    }
+
+    /// Nova anotação no tempo `t`, presa à música desse ponto, e a seleciona. Sem situação, põe o
+    /// cursor no texto; com situação ela já está completa e o teclado fica com a timeline
+    /// (o espaço continua tocando e pausando).
+    @discardableResult
+    func addNote(at t: Int64, kind: NoteKind = .geral, tag: String? = nil, text: String = "") -> UUID {
+        let k = project.noteTag(tag)?.kind ?? kind
+        let n = project.placed(ShowNote(text: text, kind: k, tag: tag), at: min(max(0, t), max(project.duration, t)))
+        editNotes { $0.noteList.append(n) }
+        selectNote(n.id)
+        if tag == nil && k == .geral { focusNoteText = n.id }
+        return n.id
+    }
+
+    func addNoteAtPlayhead() {
+        addNote(at: engine.position)
+    }
+
+    /// Troca a situação (ou só o tipo) de uma anotação.
+    func setNoteSituation(_ id: UUID, kind: NoteKind, tag: String?) {
+        guard var n = note(id) else { return }
+        n.tag = tag
+        n.kind = project.noteTag(tag)?.kind ?? kind
+        guard n != note(id) else { return }
+        editNotes { p in
+            if let i = p.noteList.firstIndex(where: { $0.id == id }) { p.noteList[i] = n }
+        }
+    }
+
+    /// Pergunta nome e tipo de uma situação nova e a cria neste espetáculo.
+    func promptNewNoteTag(name prefill: String = "", kind: NoteKind = .geral) -> NoteTag? {
+        var name = prefill
+        var kind = kind
+        var stops = kind.stopsByDefault
+        var problem: String?
+        while true {
+            let a = NSAlert()
+            a.messageText = "Nova situação"
+            a.informativeText = (problem.map { $0 + "\n\n" } ?? "") + "Fica gravada neste espetáculo e aparece no menu de situações, junto das prontas."
+            let box = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 84))
+            let field = NSTextField(frame: NSRect(x: 0, y: 58, width: 300, height: 24))
+            field.stringValue = name
+            field.placeholderString = "Nome (ex.: Entrada do 9º ano)"
+            let pop = NSPopUpButton(frame: NSRect(x: -2, y: 26, width: 200, height: 26), pullsDown: false)
+            let stopBox = NSButton(checkboxWithTitle: "Para a música e espera o operador", target: nil, action: nil)
+            stopBox.frame = NSRect(x: 0, y: 0, width: 300, height: 20)
+            stopBox.state = stops ? .on : .off
+            for k in NoteKind.allCases {
+                pop.addItem(withTitle: k == .geral ? "Geral (sem cor)" : k.label)
+                pop.lastItem?.image = SituationMenu.swatch(k)
+            }
+            pop.selectItem(at: NoteKind.allCases.firstIndex(of: kind) ?? 0)
+            box.addSubview(field)
+            box.addSubview(pop)
+            box.addSubview(stopBox)
+            a.accessoryView = box
+            a.addButton(withTitle: "Criar")
+            a.addButton(withTitle: "Cancelar")
+            a.window.initialFirstResponder = field
+            guard a.runModal() == .alertFirstButtonReturn else { return nil }
+            name = field.stringValue.trimmingCharacters(in: .whitespaces)
+            kind = NoteKind.allCases[max(0, pop.indexOfSelectedItem)]
+            stops = stopBox.state == .on
+            if let pr = project.noteTagNameProblem(name) {
+                problem = pr
+                continue
+            }
+            let t = NoteTag(name: name, kind: kind, stops: stops ? true : nil)
+            editNotes { $0.noteTagList.append(t) }
+            return t
+        }
+    }
+
+    /// "Nova situação…" no menu de uma anotação: parte do texto dela e já a aplica.
+    func newSituation(for id: UUID) {
+        guard let n = note(id) else { return }
+        guard let t = promptNewNoteTag(name: n.text, kind: n.kind) else { return }
+        setNoteSituation(id, kind: t.kind, tag: t.id)
+        if let cur = note(id), foldName(cur.text) == foldName(t.name) { updateNote(id, text: "") }
+    }
+
+    /// "Nova situação…" ao criar uma anotação num tempo.
+    func newSituationNote(at t: Int64) {
+        guard let tag = promptNewNoteTag() else { return }
+        addNote(at: t, kind: tag.kind, tag: tag.id)
+    }
+
+    @discardableResult
+    func renameNoteTag(_ id: String, _ name: String) -> Bool {
+        if let pr = project.noteTagNameProblem(name, excluding: id) {
+            NSSound.beep()
+            say(pr)
+            return false
+        }
+        editNotes { $0.updateNoteTag(id, name: name) }
+        return true
+    }
+
+    func setNoteTagKind(_ id: String, _ kind: NoteKind) {
+        guard project.noteTag(id)?.kind != kind else { return }
+        editNotes { $0.updateNoteTag(id, kind: kind) }
+    }
+
+    func deleteNoteTag(_ id: String) {
+        guard let t = project.noteTag(id), t.isCustom else { return }
+        let uses = project.noteTagUses(id)
+        if uses > 0 {
+            let a = NSAlert()
+            a.messageText = "Apagar a situação “\(t.name)”?"
+            a.informativeText = "\(uses == 1 ? "1 anotação usa" : "\(uses) anotações usam") esta situação. Elas ficam com o tipo (\(t.kind.label)) e o nome vai para o texto. ⌘Z desfaz."
+            a.addButton(withTitle: "Apagar")
+            a.addButton(withTitle: "Cancelar")
+            guard a.runModal() == .alertFirstButtonReturn else { return }
+        }
+        editNotes { $0.removeNoteTag(id) }
+    }
+
+    /// Muda texto, tipo, tempo ou a fixação. Só o tempo (ou a fixação) refaz a música de referência.
+    func updateNote(_ id: UUID, text: String? = nil, kind: NoteKind? = nil, time: Int64? = nil, fixed: Bool? = nil) {
+        guard let cur = note(id) else { return }
+        var n = cur
+        if let text { n.text = text }
+        if let kind { n.kind = kind }
+        if time != nil || fixed != nil {
+            if let fixed { n.fixedTime = fixed ? true : nil }
+            n = project.placed(n, at: time ?? project.time(of: cur))
+        }
+        guard n != cur else { return }
+        editNotes { p in
+            if let i = p.noteList.firstIndex(where: { $0.id == id }) { p.noteList[i] = n }
+        }
+    }
+
+    /// Arraste na faixa do roteiro: um passo de desfazer por gesto (`beginNoteGesture`).
+    func beginNoteGesture() { pushUndo() }
+
+    func moveNoteLive(_ id: UUID, to t: Int64) {
+        var p = project
+        guard let i = p.noteList.firstIndex(where: { $0.id == id }) else { return }
+        p.noteList[i] = p.placed(p.noteList[i], at: t)
+        guard p.noteList[i] != project.noteList[i] else { return }
+        commitNotes(p)
+    }
+
+    func deleteNote(_ id: UUID) {
+        editNotes { $0.noteList.removeAll { $0.id == id } }
+    }
+
+    func deleteSelectedNote() {
+        if let id = selectedNote { deleteNote(id) }
+    }
+
+    /// Importa um roteiro em texto (ver `ScriptText`): acrescenta ou substitui, com o aviso das linhas ignoradas.
+    func importScript(text: String, source: String) {
+        let parsed = ScriptText.parse(text, tags: project.allNoteTags)
+        let (notes, refErrors) = ScriptText.notes(from: parsed.lines, in: project)
+        let newTags = parsed.newTags.filter { t in notes.contains { $0.tag == t.id } }
+        let newTagText = newTags.isEmpty ? "" : "Situação(ões) nova(s) neste espetáculo: " + newTags.map(\.name).joined(separator: ", ") + "."
+        let errors = parsed.errors + refErrors
+        let errorText = errors.isEmpty ? "" : "\(errors.count) linha(s) ignorada(s):\n" + errors.prefix(8).joined(separator: "\n") + (errors.count > 8 ? "\n…" : "")
+        guard !notes.isEmpty else {
+            let a = NSAlert()
+            a.messageText = "Nenhuma anotação encontrada em \(source)."
+            a.informativeText = (errorText.isEmpty ? "" : errorText + "\n\n") + "Formato: uma anotação por linha — tempo, situação (ou tipo) e texto (por exemplo, “03:09.50  Deixa  quando a Clara sai” ou “12:30 Fecha a cortina”). Tempo também como “7+00:12” (12 s depois do início da música 7)."
+            a.runModal()
+            return
+        }
+        var replace = false
+        if !project.noteList.isEmpty || !errors.isEmpty || !newTags.isEmpty {
+            let a = NSAlert()
+            a.messageText = "Importar \(notes.count) anotação(ões) de \(source)?"
+            var info = [newTagText, errorText].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            if !project.noteList.isEmpty {
+                info += (info.isEmpty ? "" : "\n\n") + "O roteiro atual tem \(project.noteList.count) anotação(ões)."
+                a.addButton(withTitle: "Acrescentar")
+                a.addButton(withTitle: "Substituir")
+                a.addButton(withTitle: "Cancelar")
+            } else {
+                a.addButton(withTitle: "Importar")
+                a.addButton(withTitle: "Cancelar")
+            }
+            a.informativeText = info
+            let r = a.runModal()
+            if project.noteList.isEmpty {
+                guard r == .alertFirstButtonReturn else { return }
+            } else {
+                guard r != .alertThirdButtonReturn else { return }
+                replace = r == .alertSecondButtonReturn
+            }
+        }
+        editNotes { p in
+            p.noteTagList += newTags
+            if replace { p.noteList = notes } else { p.noteList += notes }
+        }
+        selectNote(nil)
+        say("Roteiro: \(notes.count) anotação(ões) \(replace ? "no lugar das anteriores" : "importada(s)").")
+    }
+
+    func importScriptFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.plainText, .text]
+        panel.message = "Roteiro em texto: uma anotação por linha — tempo, situação (ou tipo) e texto."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+            say("Não consegui ler o arquivo como texto (UTF-8).")
+            return
+        }
+        importScript(text: text, source: "“\(url.lastPathComponent)”")
+    }
+
+    func pasteScript() {
+        guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else {
+            say("A área de transferência não tem texto.")
+            return
+        }
+        importScript(text: text, source: "da área de transferência")
+    }
+
+    func copyScript() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(ScriptText.export(project), forType: .string)
+        say("Roteiro copiado (\(project.noteList.count) anotação(ões)).")
+    }
+
+    func exportScriptFile() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.plainText]
+        panel.nameFieldStringValue = "\(project.name) - roteiro.txt"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try ScriptText.export(project).write(to: url, atomically: true, encoding: .utf8)
+            say("Roteiro exportado: \(url.lastPathComponent)")
+        } catch {
+            presentError("Não foi possível exportar o roteiro", error)
+        }
+    }
+
     // MARK: Mídias
 
     func relink(_ mediaID: UUID) {
@@ -1052,6 +1389,7 @@ final class AppModel: ObservableObject {
     func selectClip(_ id: UUID?, extend: Bool = false) {
         selectedLink = nil
         selectedPoint = nil
+        selectedNote = nil
         guard let id else { selectedClips = []; return }
         if extend {
             if selectedClips.contains(id) { selectedClips.remove(id) } else { selectedClips.insert(id) }
@@ -1063,6 +1401,7 @@ final class AppModel: ObservableObject {
     func selectLink(_ songID: UUID) {
         selectedClips = []
         selectedPoint = nil
+        selectedNote = nil
         selectedLink = songID
     }
 
@@ -1073,6 +1412,7 @@ final class AppModel: ObservableObject {
         guard let a = cs.map(\.start).min(), let b = cs.map(\.end).max() else { return }
         selectedLink = nil
         selectedPoint = nil
+        selectedNote = nil
         selectedClips = Set(s.clipIDs)
         timeline?.frame(from: project.seconds(a), to: project.seconds(b))
     }
@@ -1081,6 +1421,7 @@ final class AppModel: ObservableObject {
         guard let s = project.song(id) else { return }
         selectedLink = nil
         selectedPoint = nil
+        selectedNote = nil
         selectedClips = Set(s.clipIDs)
         if let first = s.clipIDs.compactMap({ project.clip($0) }).min(by: { $0.start < $1.start }) {
             timeline?.reveal(seconds: project.seconds(first.start))

@@ -26,6 +26,10 @@ public struct Project: Codable, Equatable, Sendable {
     public var origin: SessionOrigin?
     /// Revisão do projeto, incrementada a cada gravação.
     public var revision: Int = 0
+    /// Roteiro: anotações no tempo (luz, cortina…). Opcional para projetos antigos abrirem; use `noteList`.
+    public var notes: [ShowNote]?
+    /// Situações criadas neste espetáculo (as prontas vêm do app). Opcional; use `noteTagList`.
+    public var noteTags: [NoteTag]?
 
     public init(name: String, sampleRate: Double, mode: LayoutMode) {
         self.name = name

@@ -13,12 +13,29 @@ enum DashboardPrefs {
     static let current = "painel.musicaAtual"
     static let next = "painel.aSeguir"
     static let show = "painel.espetaculo"
+    static let notes = "painel.roteiro"
 }
 
 extension ClipColor {
     var nsColor: NSColor {
         self == .cinza ? NSColor(white: 0.55, alpha: 1) : NSColor(hue: hue / 360, saturation: 0.6, brightness: 0.8, alpha: 1)
     }
+}
+
+extension NoteKind {
+    /// Cor do tipo (linha, texto e marca da vista geral).
+    var nsColor: NSColor {
+        hue < 0 ? NSColor(white: 0.82, alpha: 1) : NSColor(hue: hue / 360, saturation: 0.62, brightness: 0.95, alpha: 1)
+    }
+    /// Fundo da etiqueta na faixa do roteiro.
+    var flagFill: NSColor {
+        hue < 0 ? NSColor(white: 0.30, alpha: 1) : NSColor(hue: hue / 360, saturation: 0.55, brightness: 0.40, alpha: 1)
+    }
+    /// Fundo da etiqueta da anotação atual (a última que já aconteceu).
+    var flagBright: NSColor {
+        hue < 0 ? NSColor(white: 0.45, alpha: 1) : NSColor(hue: hue / 360, saturation: 0.62, brightness: 0.60, alpha: 1)
+    }
+    var color: Color { Color(nsColor: nsColor) }
 }
 
 /// As músicas no tempo da timeline, na ordem em que começam.
@@ -32,13 +49,38 @@ struct ShowMap: Equatable {
         var transitionIn: String
     }
 
+    struct Note: Equatable {
+        var time: Int64
+        var kind: NoteKind
+        /// Nome da situação (nil quando a anotação tem só o tipo).
+        var situation: String?
+        var text: String
+        /// Para a música e espera o operador.
+        var stops = false
+
+        /// Situação e texto ("Deixa · quando a Clara sai"), ou só um deles.
+        var title: String {
+            switch (situation, text.isEmpty) {
+            case (let s?, true): return s
+            case (let s?, false): return "\(s) · \(text)"
+            case (nil, true): return "(sem texto)"
+            case (nil, false): return text
+            }
+        }
+    }
+
     var spans: [Span] = []
+    /// Anotações do roteiro em ordem de tempo.
+    var notes: [Note] = []
+    /// Onde a reprodução parou numa parada do roteiro, esperando o operador.
+    var waitingAt: Int64?
     var duration: Int64 = 0
     var rate: Double = 48_000
 
     init() {}
 
-    init(project p: Project) {
+    init(project p: Project, holds: Bool = true, waitingAt: Int64? = nil) {
+        self.waitingAt = waitingAt
         rate = p.sampleRate
         duration = p.duration
         var list: [(Span, UUID?)] = []
@@ -66,6 +108,8 @@ struct ShowMap: Equatable {
             }
         }
         spans = list.map(\.0)
+        notes = p.timedNotes().map { Note(time: $0.time, kind: $0.note.kind, situation: p.noteTag($0.note.tag)?.name, text: $0.note.text,
+                                          stops: holds && p.noteStops($0.note)) }
     }
 
     func seconds(_ s: Int64) -> Double { Double(s) / rate }
@@ -484,6 +528,146 @@ final class ShowProgressCard: DashCard {
     }
 }
 
+// MARK: - Roteiro
+
+/// Próxima anotação do roteiro em grande, com a contagem e a barra desde a anterior.
+final class NotesCard: DashCard {
+    private lazy var title = text(10, .semibold, color: .secondaryLabelColor)
+    private lazy var counter = text(10, .medium, mono: true, color: .secondaryLabelColor, align: .right)
+    private lazy var chip = rect(.gray, radius: 3)
+    private lazy var chipText = text(9, .bold, color: .black, align: .center)
+    private lazy var name = text(15, .semibold)
+    private lazy var inLabel = text(11, .medium, color: .tertiaryLabelColor)
+    private lazy var countdown = text(26, .bold, mono: true)
+    private lazy var at = text(10, mono: true, color: .tertiaryLabelColor, align: .right)
+    private lazy var bar = ProgressBar(in: self, radius: 4)
+    private lazy var now = text(10, color: .secondaryLabelColor)
+    private var lastNext: Int? = -2
+    private var lastCur: Int? = -2
+    private var lastWaiting: Int64?? = nil
+    private var width: CGFloat = 0
+
+    static let height: CGFloat = 132
+
+    override func mapChanged() { lastNext = -2; lastCur = -2; lastWaiting = nil }
+
+    override func place(width w: CGFloat) {
+        width = w
+        let p: CGFloat = 12
+        title.frame = CGRect(x: p, y: 10, width: 120, height: 13)
+        counter.frame = CGRect(x: w - p - 120, y: 10, width: 120, height: 13)
+        inLabel.frame = CGRect(x: p, y: 63, width: 24, height: 14)
+        countdown.frame = CGRect(x: p + 24, y: 52, width: w - 2 * p - 24 - 104, height: 32)
+        at.frame = CGRect(x: w - p - 104, y: 64, width: 104, height: 13)
+        bar.place(CGRect(x: p, y: 92, width: w - 2 * p, height: 8))
+        now.frame = CGRect(x: p, y: 108, width: w - 2 * p, height: 14)
+        set(title, "ROTEIRO")
+        lastWaiting = nil
+        set(inLabel, "em")
+        lastNext = -2
+        lastCur = -2
+    }
+
+
+    private func showKind(_ k: NoteKind?) {
+        let p: CGFloat = 12
+        guard let k, k != .geral else {
+            chip.isHidden = true
+            chipText.isHidden = true
+            name.frame = CGRect(x: p, y: 27, width: width - 2 * p, height: 20)
+            return
+        }
+        let s = k.label.uppercased()
+        let w = (s as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 9, weight: .bold)]).width + 12
+        chip.isHidden = false
+        chipText.isHidden = false
+        chip.backgroundColor = k.nsColor.cgColor
+        chip.frame = CGRect(x: p, y: 30, width: w, height: 15)
+        chipText.frame = CGRect(x: p, y: 31.5, width: w, height: 12)
+        set(chipText, s)
+        name.frame = CGRect(x: p + w + 8, y: 27, width: width - 2 * p - w - 8, height: 20)
+    }
+
+    override func refresh() {
+        let notes = map.notes
+        guard !notes.isEmpty else {
+            if lastNext != -1 {
+                lastNext = -1
+                showKind(nil)
+                set(name, "Sem anotações")
+                set(counter, "")
+                set(countdown, "--:--")
+                set(at, "")
+                set(now, "Faixa Roteiro: duplo clique, ou ⌥⌘N na agulha.")
+                bar.set(0)
+            }
+            return
+        }
+        var cur: Int?
+        var nxt: Int?
+        for (i, n) in notes.enumerated() {
+            if n.time <= pos { cur = i } else { nxt = i; break }
+        }
+        // Parado numa parada do roteiro: o quadro vira o aviso de espera.
+        if let w = map.waitingAt, let c = notes.lastIndex(where: { $0.time == w }) {
+            if lastWaiting != .some(w) {
+                lastWaiting = .some(w)
+                lastNext = -2
+                lastCur = -2
+                let n = notes[c]
+                showKind(n.kind)
+                set(name, n.title)
+                set(counter, "\(c + 1) de \(notes.count)")
+                set(inLabel, "")
+                set(countdown, "ESPERA")
+                countdown.foregroundColor = NSColor.systemOrange.cgColor
+                set(at, "espaço continua")
+                bar.color(NSColor.systemOrange)
+                bar.set(1)
+                set(now, nxt.map { "depois: " + (notes[$0].stops ? "⏸ " : "") + notes[$0].title } ?? "última anotação do roteiro")
+            }
+            return
+        }
+        if lastWaiting != nil {
+            lastWaiting = nil
+            set(inLabel, "em")
+        }
+        if lastCur != cur {
+            lastCur = cur
+            if let c = cur {
+                let n = notes[c]
+                set(now, "agora: " + (n.situation == nil && n.kind != .geral ? n.kind.label.uppercased() + " · " : "") + n.title)
+            } else {
+                set(now, "antes da primeira anotação")
+            }
+        }
+        let from = cur.map { notes[$0].time } ?? 0
+        if let j = nxt {
+            let n = notes[j]
+            if lastNext != j {
+                lastNext = j
+                showKind(n.kind)
+                set(name, n.title)
+                set(counter, "\(j + 1) de \(notes.count)")
+                countdown.foregroundColor = (n.kind == .geral ? NSColor(red: 1, green: 0.85, blue: 0.35, alpha: 1) : n.kind.nsColor).cgColor
+                bar.color(n.kind.nsColor.withAlphaComponent(0.9))
+                set(at, (n.stops ? "⏸ " : "") + "às " + clock(map.seconds(n.time)))
+            }
+            set(countdown, clock(map.seconds(n.time - pos)))
+            bar.set(Double(pos - from) / Double(max(1, n.time - from)))
+        } else if lastNext != nil {
+            lastNext = nil
+            showKind(nil)
+            set(name, "Roteiro concluído")
+            set(counter, "\(notes.count) de \(notes.count)")
+            set(countdown, "--:--")
+            set(at, "")
+            bar.color(NSColor(white: 0.85, alpha: 1))
+            bar.set(1)
+        }
+    }
+}
+
 // MARK: - SwiftUI
 
 struct DashCardView<V: DashCard>: NSViewRepresentable {
@@ -511,9 +695,11 @@ struct ShowDashboard: View {
     @AppStorage(DashboardPrefs.current) private var showCurrent = true
     @AppStorage(DashboardPrefs.next) private var showNext = true
     @AppStorage(DashboardPrefs.show) private var showShow = true
+    @AppStorage(DashboardPrefs.notes) private var showNotes = true
 
     var body: some View {
-        let map = ShowMap(project: model.project)
+        let map = ShowMap(project: model.project, holds: model.holdsEnabled,
+                          waitingAt: model.transport == .waiting ? model.engine.heldAt : nil)
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Andamento").font(.headline)
@@ -522,6 +708,7 @@ struct ShowDashboard: View {
                     Toggle("Música atual", isOn: $showCurrent)
                     Toggle("A seguir", isOn: $showNext)
                     Toggle("Espetáculo", isOn: $showShow)
+                    Toggle("Roteiro", isOn: $showNotes)
                     Divider()
                     Button("Ocultar painel (⌥⌘P)") { panelOn = false }
                 } label: {
@@ -544,7 +731,11 @@ struct ShowDashboard: View {
                 DashCardView(clock: model.clock, map: map) { ShowProgressCard(frame: .zero) }
                     .frame(height: ShowProgressCard.height)
             }
-            if !showCurrent && !showNext && !showShow {
+            if showNotes {
+                DashCardView(clock: model.clock, map: map) { NotesCard(frame: .zero) }
+                    .frame(height: NotesCard.height)
+            }
+            if !showCurrent && !showNext && !showShow && !showNotes {
                 Text("Nenhum quadro escolhido. Use o botão ao lado de \"Andamento\".")
                     .font(.caption).foregroundStyle(.secondary)
             }

@@ -28,6 +28,10 @@ public final class TransportShared: @unchecked Sendable {
     public let peakR = Atomic<UInt32>(0)
     public let clipLatch = Atomic<Bool>(false)
     public let graph = Atomic<UnsafeMutableRawPointer?>(nil)
+    /// Paradas do roteiro (`HoldList`): a reprodução para sozinha nesses pontos e espera o operador.
+    public let holds = Atomic<UnsafeMutableRawPointer?>(nil)
+    /// Ponto em que a reprodução parou numa parada do roteiro (-1: nenhum).
+    public let held = Atomic<Int64>(-1)
     /// Contador de callbacks, para medir se o áudio está rodando.
     public let callbacks = Atomic<Int>(0)
 }
@@ -276,6 +280,12 @@ final class StreamLoader: @unchecked Sendable {
         pendingFree.removeAll(keepingCapacity: true)
         guard let g = graph else { return }
         let pos = shared.position.load(ordering: .relaxed)
+        // Destino de um salto recém-pedido: o callback ainda não moveu a agulha até lá, então os
+        // blocos preparados em `prefetch` não podem ser liberados por estarem "longe" da posição antiga.
+        var centers = [pos]
+        if let t = seekTarget {
+            if Date() < seekTargetUntil && t != pos { centers.insert(t, at: 0) } else { seekTarget = nil }
+        }
         let playing = shared.playRequest.load(ordering: .relaxed)
         let sr = g.plan.sampleRate
         let ahead = Int64((playing ? 15.0 : 5.0) * sr)
@@ -287,28 +297,35 @@ final class StreamLoader: @unchecked Sendable {
         for (i, e) in g.plan.entries.enumerated() {
             guard let s = g.streams[i] else { continue }
             // Carregar
-            let lo = max(pos - behind, e.start), hi = min(pos + ahead, e.end)
-            if lo < hi && budget > 0 {
-                let k0 = Int((lo - e.start) / B), k1 = Int((hi - 1 - e.start) / B)
-                for k in k0...k1 where budget > 0 && !s.isReady(k) {
-                    s.load(k)
-                    budget -= 1
+            for c in centers {
+                let lo = max(c - behind, e.start), hi = min(c + ahead, e.end)
+                if lo < hi && budget > 0 {
+                    let k0 = Int((lo - e.start) / B), k1 = Int((hi - 1 - e.start) / B)
+                    for k in k0...k1 where budget > 0 && !s.isReady(k) {
+                        s.load(k)
+                        budget -= 1
+                    }
                 }
             }
-            // Liberar o que está longe
-            let keepLo = pos - keepBehind, keepHi = pos + keepAhead
+            // Liberar o que está longe de todas as posições
             for k in s.slots.indices where s.isReady(k) {
                 let bs = e.start + Int64(k) * B, be = bs + B
-                if be < keepLo || bs > keepHi { s.evict(k, into: &pendingFree) }
+                if centers.allSatisfy({ be < $0 - keepBehind || bs > $0 + keepAhead }) { s.evict(k, into: &pendingFree) }
             }
         }
     }
 
     func fillNow() { queue.sync { tick() } }
 
-    /// Prepara os primeiros blocos em `t` antes de um salto (chamado fora do áudio).
+    private var seekTarget: Int64?
+    private var seekTargetUntil = Date.distantPast
+
+    /// Prepara os primeiros blocos em `t` antes de um salto (chamado fora do áudio) e os protege
+    /// até o callback chegar lá.
     func prefetch(at t: Int64) {
         queue.sync {
+            seekTarget = t
+            seekTargetUntil = Date().addingTimeInterval(1.0)
             guard let g = graph else { return }
             let B = Int64(blockFrames)
             for (i, e) in g.plan.entries.enumerated() where e.start <= t + B && t < e.end {
@@ -325,6 +342,26 @@ final class StreamLoader: @unchecked Sendable {
             guard let g = graph else { return 0 }
             return g.streams.compactMap { $0?.loadedBlocks }.reduce(0, +) * blockFrames * 2 * 4
         }
+    }
+}
+
+// MARK: - Paradas do roteiro
+
+/// Pontos (amostras da timeline, em ordem) em que a reprodução para e espera o operador.
+public final class HoldList: @unchecked Sendable {
+    let points: [Int64]
+
+    init(_ points: [Int64]) { self.points = points }
+
+    /// Primeira parada depois de `p` (estritamente): quem parte de uma parada não para nela de novo.
+    @inline(__always)
+    func next(after p: Int64) -> Int64 {
+        var lo = 0, hi = points.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if points[mid] <= p { lo = mid + 1 } else { hi = mid }
+        }
+        return lo < points.count ? points[lo] : .max
     }
 }
 
@@ -371,6 +408,14 @@ final class RenderState {
             shared.finished.store(false, ordering: .relaxed)
         }
         let target: Float = (wantPlay && pendingSeek < 0) ? 1 : 0
+        // Parada do roteiro à frente: a rampa de saída começa antes para chegar a zero no ponto exato.
+        var hold = Int64.max
+        if target == 1, let hraw = shared.holds.load(ordering: .acquiring) {
+            hold = Unmanaged<HoldList>.fromOpaque(hraw).takeUnretainedValue().next(after: position)
+        }
+        let rampFrames = Int64((1 / rampStep).rounded(.up)) + 1
+        let holdStart = hold == .max ? Int64.max : hold - rampFrames
+        var hitHold = false
         if ramp == 0 && target == 0 {
             outL.update(repeating: 0, count: n)
             outR.update(repeating: 0, count: n)
@@ -389,15 +434,17 @@ final class RenderState {
                          outL: l, outR: r, scratchL: scratchL, scratchR: scratchR, mask: mask)
             var advanced = chunk
             for k in 0..<chunk {
-                if ramp != target {
-                    ramp = target > ramp ? min(target, ramp + rampStep) : max(target, ramp - rampStep)
+                let tk: Float = (target == 1 && position + Int64(k) >= holdStart) ? 0 : target
+                if ramp != tk {
+                    ramp = tk > ramp ? min(tk, ramp + rampStep) : max(tk, ramp - rampStep)
                 }
                 l[k] *= ramp
                 r[k] *= ramp
                 pl = max(pl, abs(l[k]))
                 pr = max(pr, abs(r[k]))
-                if ramp == 0 && target == 0 {
+                if ramp == 0 && tk == 0 {
                     advanced = k + 1
+                    if target == 1 { hitHold = true }
                     break
                 }
             }
@@ -416,7 +463,13 @@ final class RenderState {
             activeMask = pendingMask
             shared.finished.store(false, ordering: .relaxed)
         }
-        if wantPlay && position >= graph.plan.total {
+        if hitHold {
+            // Parou na parada: a agulha fica exatamente no ponto, e só a ação do operador continua.
+            position = hold
+            ramp = 0
+            shared.playRequest.store(false, ordering: .relaxed)
+            shared.held.store(hold, ordering: .releasing)
+        } else if wantPlay && position >= graph.plan.total {
             position = graph.plan.total
             ramp = 0
             shared.playRequest.store(false, ordering: .relaxed)
@@ -520,7 +573,36 @@ public final class PlaybackEngine {
     public var position: Int64 { shared.position.load(ordering: .relaxed) }
     public var isPlayRequested: Bool { shared.playRequest.load(ordering: .relaxed) }
 
-    public func play() { shared.finished.store(false, ordering: .relaxed); shared.playRequest.store(true, ordering: .releasing) }
+    public func play() {
+        shared.finished.store(false, ordering: .relaxed)
+        shared.held.store(-1, ordering: .relaxed)
+        shared.playRequest.store(true, ordering: .releasing)
+    }
+
+    /// Ponto em que a reprodução parou numa parada do roteiro, se parou.
+    public var heldAt: Int64? {
+        let h = shared.held.load(ordering: .acquiring)
+        return h >= 0 ? h : nil
+    }
+
+    private var holdPoints: [Int64] = []
+    /// Listas substituídas ficam retidas por alguns segundos: o callback pode estar lendo.
+    private var retiredHolds: [(Unmanaged<HoldList>, Date)] = []
+
+    /// Paradas do roteiro (tempos em amostras). Lista vazia: toca direto.
+    public func setHolds(_ points: [Int64]) {
+        let sorted = Array(Set(points.filter { $0 > 0 })).sorted()
+        guard sorted != holdPoints else { return }
+        holdPoints = sorted
+        let raw: UnsafeMutableRawPointer? = sorted.isEmpty ? nil : Unmanaged.passRetained(HoldList(sorted)).toOpaque()
+        let old = shared.holds.exchange(raw, ordering: .acquiringAndReleasing)
+        let now = Date()
+        if let old { retiredHolds.append((Unmanaged<HoldList>.fromOpaque(old), now)) }
+        retiredHolds.removeAll { item in
+            if now.timeIntervalSince(item.1) > 3 { item.0.release(); return true }
+            return false
+        }
+    }
     public func pause() { shared.playRequest.store(false, ordering: .releasing) }
 
     /// Máscaras já entregues ao callback: ficam vivas até o fim da sessão (são pequenas),
@@ -543,6 +625,7 @@ public final class PlaybackEngine {
             }
         }
         shared.seekMask.store(raw, ordering: .releasing)
+        shared.held.store(-1, ordering: .relaxed)
         if !engine.isRunning {
             shared.position.store(clamped, ordering: .relaxed)
         }

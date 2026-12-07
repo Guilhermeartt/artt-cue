@@ -62,6 +62,7 @@ struct MainView: View {
         .sheet(isPresented: $model.showReport) { ReportSheet() }
         .sheet(isPresented: $model.showMediaSheet) { MediaSheet() }
         .sheet(isPresented: $model.showShortcuts) { ShortcutsSheet() }
+        .sheet(isPresented: $model.showNoteTags) { NoteTagsSheet() }
         .sheet(item: Binding(get: { model.updatePlan.map(UpdatePlanBox.init) }, set: { model.updatePlan = $0?.plan })) { box in
             UpdateSheet(plan: box.plan)
         }
@@ -114,9 +115,17 @@ struct TransportBar: View {
                     c.remaining.isEmpty ? "" : "restam \(c.remaining) nesta música"
                 }
                 .frame(maxWidth: .infinity, minHeight: 14, maxHeight: 14)
-                LiveText(clock: clock, font: .monospacedSystemFont(ofSize: 11, weight: .medium),
-                         color: NSColor(red: 1, green: 0.85, blue: 0.35, alpha: 1)) { c in c.next }
-                .frame(maxWidth: .infinity, minHeight: 14, maxHeight: 14)
+                if let w = model.waitingText {
+                    Text(w)
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, minHeight: 14, maxHeight: 14, alignment: .leading)
+                } else {
+                    LiveText(clock: clock, font: .monospacedSystemFont(ofSize: 11, weight: .medium),
+                             color: NSColor(red: 1, green: 0.85, blue: 0.35, alpha: 1)) { c in c.next }
+                    .frame(maxWidth: .infinity, minHeight: 14, maxHeight: 14)
+                }
             }
             .frame(minWidth: 180, maxWidth: .infinity, alignment: .leading)
 
@@ -183,6 +192,7 @@ struct StatusPill: View {
         case .playing: return .green
         case .paused, .ready: return .gray
         case .finished: return .blue
+        case .waiting: return .orange
         case .preparing: return .yellow
         case .failed, .outputLost: return .red
         case .empty: return .gray
@@ -334,7 +344,9 @@ struct InspectorPanel: View {
     private var inspector: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                if let songID = model.selectedLink, let i = model.project.songIndex(songID), i < model.project.songs.count - 1 {
+                if let nid = model.selectedNote, let n = model.note(nid) {
+                    NoteEditor(note: n).id(nid)
+                } else if let songID = model.selectedLink, let i = model.project.songIndex(songID), i < model.project.songs.count - 1 {
                     LinkEditor(fromSongID: songID).id(songID)
                 } else if let c = model.selectedClip {
                     ClipInspector(clip: c).id(c.id)
@@ -370,6 +382,17 @@ struct ProjectInfo: View {
             LabeledContent("Clipes", value: "\(model.project.clips.count)")
             LabeledContent("Duração", value: Timecode.format(model.project.seconds(model.project.duration)))
             LabeledContent("Revisão", value: "\(model.project.revision)")
+            LabeledContent("Roteiro") {
+                HStack(spacing: 6) {
+                    Text("\(model.project.noteList.count) anotação(ões)")
+                    Button { model.addNoteAtPlayhead() } label: { Image(systemName: "plus") }
+                        .buttonStyle(.borderless).help("Nova anotação na agulha (⌥⌘N)")
+                }
+            }
+            LabeledContent("Situações") {
+                Button(model.project.noteTagList.isEmpty ? "Ver as prontas…" : "\(model.project.noteTagList.count) deste espetáculo…") { model.showNoteTags = true }
+                    .buttonStyle(.link)
+            }
             if let o = model.project.origin {
                 Divider()
                 Text("Origem").font(.headline)
@@ -383,9 +406,140 @@ struct ProjectInfo: View {
                 Button("Mostrar painel de andamento (⌥⌘P)") { panelOn = true }
             }
             Divider()
-            Text("Clique na barra do nome de um clipe (ou na lista Sequência) para ajustar cor, ganho e volume; clique numa ligação entre músicas para escolher a transição.")
+            Text("Clique na barra do nome de um clipe (ou na lista Sequência) para ajustar cor, ganho e volume; clique numa ligação entre músicas para escolher a transição; clique numa etiqueta da faixa Roteiro para editar a anotação.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+    }
+}
+
+/// Anotação do roteiro: tipo, texto e tempo. Vale tocando (não mexe no som).
+struct NoteEditor: View {
+    @EnvironmentObject var model: AppModel
+    let note: ShowNote
+    @State private var text = ""
+    @State private var timeText = ""
+    @FocusState private var textFocused: Bool
+
+    var body: some View {
+        let p = model.project
+        let t = p.time(of: note)
+        VStack(alignment: .leading, spacing: 12) {
+            let tag = p.noteTag(note.tag)
+            HStack(spacing: 6) {
+                Circle().fill(note.kind.color).frame(width: 9, height: 9)
+                Text("Anotação do roteiro").font(.caption).foregroundStyle(.secondary)
+            }
+            LabeledContent("Situação") {
+                Menu {
+                    SituationMenuContent(project: p, pick: { k, t in model.setNoteSituation(note.id, kind: k, tag: t) },
+                                         newTag: { model.newSituation(for: note.id) })
+                } label: {
+                    Text(tag?.name ?? (note.kind == .geral ? "Livre" : "\(note.kind.label) (só o tipo)"))
+                }
+                .help("Situações prontas por tipo, as deste espetáculo e “Nova situação…” (Roteiro › Situações… mostra todas)")
+            }
+            if let tag {
+                Text((tag.isCustom ? "Deste espetáculo · \(tag.kind.label)" : tag.kind.groupTitle) + (tag.hint.map { " · " + $0 } ?? ""))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            TextField(tag == nil ? "O que acontece (ex.: apaga a luz geral)" : "Detalhe, se quiser (ex.: quando a Clara sai)", text: $text)
+                .textFieldStyle(.roundedBorder)
+                .font(.body.weight(.semibold))
+                .focused($textFocused)
+                .onSubmit { commitText() }
+            HStack(spacing: 6) {
+                Text("Tempo")
+                TextField("mm:ss.cc", text: $timeText)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, design: .monospaced))
+                    .frame(width: 96)
+                    .onSubmit { commitTime() }
+                Button("Agulha") { model.updateNote(note.id, time: model.clock.position) }
+                    .help("Põe a anotação no ponto da agulha A")
+            }
+            HStack(spacing: 4) {
+                ForEach([-1.0, -0.1, 0.1, 1.0], id: \.self) { d in
+                    Button(d > 0 ? String(format: "+%.1f s", d) : String(format: "−%.1f s", -d)) {
+                        model.updateNote(note.id, time: t + p.samples(d))
+                    }
+                }
+            }
+            .controlSize(.small)
+            VStack(alignment: .leading, spacing: 2) {
+                Toggle("Para a música e espera o operador", isOn: Binding(get: { p.noteStops(note) }, set: { model.setNoteStop(note.id, $0) }))
+                Text(stopCaption(p))
+                    .font(.caption).foregroundStyle(model.holdsEnabled ? Color.secondary : Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Toggle("Acompanha a música", isOn: Binding(get: { note.fixedTime != true }, set: { model.updateNote(note.id, fixed: !$0) }))
+            Text(anchorText(p)).font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("Mostrar") { model.timeline?.showViewAt(seconds: p.seconds(t)) }
+                    .help("Leva a vista até a anotação (a reprodução não muda)")
+                Button("Agulha B aqui") { model.setCue(seconds: p.seconds(t)) }
+                    .help("Prepara a agulha B no tempo da anotação")
+                Spacer()
+                Button(role: .destructive) { model.deleteNote(note.id) } label: { Image(systemName: "trash") }
+                    .help("Apagar a anotação (Delete com a timeline em foco)")
+            }
+            Divider()
+            Text("Arraste a etiqueta na faixa Roteiro para ajustar o tempo (ímã nos inícios das músicas e nas agulhas; ⌥ sem ímã). Botão direito na etiqueta troca a situação. Esc tira a seleção.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .onAppear {
+            text = note.text
+            timeText = Timecode.format(p.seconds(t))
+            if model.focusNoteText == note.id { focusText() }
+        }
+        .onChange(of: note) { _, n in
+            if !textFocused { text = n.text }
+            timeText = Timecode.format(model.project.seconds(model.project.time(of: n)))
+        }
+        .onChange(of: model.focusNoteText) { _, id in if id == note.id { focusText() } }
+        .onChange(of: textFocused) { _, f in if !f { commitText() } }
+        .onDisappear { commitText() }
+    }
+
+    private func focusText() {
+        model.focusNoteText = nil
+        DispatchQueue.main.async { textFocused = true }
+    }
+
+    private func commitText() {
+        let s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let cur = model.note(note.id), s != cur.text { model.updateNote(note.id, text: s) }
+    }
+
+    private func commitTime() {
+        let p = model.project
+        if let (n, off) = ScriptText.parseSongRef(timeText), n <= p.songs.count, let start = p.songStart(p.songs[n - 1].id) {
+            model.updateNote(note.id, time: start + p.samples(off))
+        } else if let sec = ScriptText.parseTime(timeText), sec >= 0 {
+            model.updateNote(note.id, time: p.samples(sec))
+        } else {
+            NSSound.beep()
+            model.say("Tempo não reconhecido. Use mm:ss.cc, segundos, ou 7+00:12 (12 s depois do início da música 7).")
+        }
+        timeText = Timecode.format(model.project.seconds(model.project.time(of: model.note(note.id) ?? note)))
+    }
+
+    private func stopCaption(_ p: Project) -> String {
+        if !model.holdsEnabled { return "As paradas estão desligadas: a música passa direto (Roteiro › Respeitar as paradas)." }
+        let name = p.noteChip(note).map { "“\($0)”" } ?? "anotação livre"
+        let def = p.defaultStops(note)
+        let base = "Padrão de \(name): \(def ? "para" : "segue")."
+        let what = p.noteStops(note) ? " Ao chegar aqui a música para; espaço continua." : ""
+        return note.stop == nil ? base + what : base + " Mudado só nesta anotação." + what
+    }
+
+    private func anchorText(_ p: Project) -> String {
+        if let s = note.songID, let i = p.songIndex(s) {
+            let off = p.seconds(note.offset)
+            let rel = off < 0 ? "\(Timecode.format(-off)) antes do início" : "\(Timecode.format(off)) depois do início"
+            return "Presa à música \(i + 1) · \(p.songs[i].name), \(rel). Muda junto se a ordem ou as pausas mudarem."
+        }
+        return note.fixedTime == true ? "Fixa no tempo do espetáculo: não acompanha as músicas." : "No tempo do espetáculo (antes da primeira música)."
     }
 }
 
@@ -834,6 +988,21 @@ struct ShortcutsSheet: View {
             ("⌘Z / ⇧⌘Z", "Desfazer / refazer (em campo de texto, só o texto)"),
             ("Esc", "Limpa a seleção (timeline em foco)"),
             ("Return num campo", "Confirma e devolve o foco à timeline"),
+        ]),
+        ("Roteiro (anotações no tempo; vale também tocando)", [
+            ("⌥⌘N", "Nova anotação na posição da agulha A"),
+            ("Duplo clique na faixa Roteiro", "Nova anotação livre ali (ímã nos inícios das músicas e nas agulhas, ⌥ livre)"),
+            ("Botão direito na faixa Roteiro", "Nova anotação ali já com a situação (Deixa, Música direto, Fecha a cortina…)"),
+            ("Botão direito na etiqueta", "Troca a situação, edita o texto ou apaga"),
+            ("+ na agulha (cabeçalho da faixa)", "Escolhe a situação da anotação nova na agulha"),
+            ("Arrastar a etiqueta", "Ajusta o tempo da anotação (⌥ sem ímã, ⌘Z desfaz)"),
+            ("Clique / duplo clique na etiqueta", "Seleciona / edita o texto no painel da direita"),
+            ("Delete", "Apaga a anotação selecionada (timeline em foco)"),
+            ("⌥⌘R", "Mostrar ou ocultar a faixa do roteiro"),
+            ("Roteiro › Situações…", "As prontas, por tipo, e as deste espetáculo (criar, renomear, mudar a cor)"),
+            ("Situação com ⏸ (Deixa, Fecha a cortina, Troca de cortina ou de cenário, Intervalo, Aplausos, Espera o apresentador, Pausa)", "A música para ali e espera; espaço continua do mesmo ponto"),
+            ("Roteiro › Respeitar as paradas", "Liga ou desliga todas as paradas (ensaio corrido)"),
+            ("Menu Roteiro", "Importar, colar, copiar e exportar o roteiro em texto"),
         ]),
         ("Arquivo", [
             ("⌘N / ⌘O", "Novo / abrir projeto"),

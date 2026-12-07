@@ -28,6 +28,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let urls = self.pendingURLs
             self.pendingURLs.removeAll()
             MainActor.assumeIsolated { if let u = urls.last { model.open(url: u) } }
+            #if DEBUG
+            if !urls.isEmpty, ProcessInfo.processInfo.environment["PLAYER_TESTE_MENUS"] != nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    MainActor.assumeIsolated { model.timeline?.selfTestNotesMenus().forEach { print($0) } }
+                    fflush(stdout)
+                }
+            }
+            #endif
         }
     }
 
@@ -47,6 +55,7 @@ struct PlayerApp: App {
     @AppStorage(DashboardPrefs.current) private var showCurrent = true
     @AppStorage(DashboardPrefs.next) private var showNext = true
     @AppStorage(DashboardPrefs.show) private var showShow = true
+    @AppStorage(DashboardPrefs.notes) private var showNotesCard = true
 
     var body: some Scene {
         Window("ARTT Cue", id: "main") {
@@ -91,11 +100,29 @@ struct PlayerApp: App {
                     Toggle("Música atual", isOn: $showCurrent)
                     Toggle("A seguir", isOn: $showNext)
                     Toggle("Espetáculo", isOn: $showShow)
+                    Toggle("Roteiro", isOn: $showNotesCard)
                 }
                 Divider()
                 Button("Agulha B: música anterior (⌥← ou ⌘←)") { model.moveCue(forward: false) }
                 Button("Agulha B: próxima música (⌥→ ou ⌘→)") { model.moveCue(forward: true) }
                 Button("Limpar agulha B (Esc)") { model.clearCue() }.disabled(model.cue == nil)
+            }
+            CommandMenu("Roteiro") {
+                Button("Nova anotação na agulha") { model.addNoteAtPlayhead() }.keyboardShortcut("n", modifiers: [.command, .option])
+                Button("Apagar anotação") { model.deleteSelectedNote() }.disabled(model.selectedNote == nil)
+                Divider()
+                Button("Situações…") { model.showNoteTags = true }
+                Button("Nova situação…") { _ = model.promptNewNoteTag() }
+                Divider()
+                Toggle("Mostrar faixa do roteiro", isOn: $model.showNotesLane).keyboardShortcut("r", modifiers: [.command, .option])
+                Toggle("Respeitar as paradas (⏸ para a música e espera)", isOn: $model.holdsEnabled)
+                Toggle("Quadro Roteiro no painel", isOn: $showNotesCard)
+                Divider()
+                Button("Colar roteiro (área de transferência)") { model.pasteScript() }
+                Button("Importar roteiro de arquivo…") { model.importScriptFile() }
+                Divider()
+                Button("Copiar roteiro") { model.copyScript() }.disabled(model.project.noteList.isEmpty)
+                Button("Exportar roteiro…") { model.exportScriptFile() }.disabled(model.project.noteList.isEmpty)
             }
             CommandGroup(replacing: .help) {
                 Button("Atalhos do teclado") { model.showShortcuts = true }.keyboardShortcut("/")

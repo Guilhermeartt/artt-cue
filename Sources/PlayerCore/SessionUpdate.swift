@@ -122,6 +122,10 @@ public enum SessionUpdater {
             return s
         }
         new.links = current.links.filter { l in new.songs.contains { $0.id == l.fromSongID } }
+        // Roteiro: as anotações ficam; as presas a uma música que deixou de existir ficam no tempo que tinham.
+        new.notes = current.notes
+        new.noteTags = current.noteTags
+        new.reanchorNotes(previous: current)
 
         // Faixas: preserva mute/solo/ganho ajustados no player? Não há ajustes de trilha no player nesta versão.
         // Mídias novas ou alteradas

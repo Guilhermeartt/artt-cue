@@ -315,6 +315,57 @@ func engineCheck(projectURL: URL) throws {
     check(eng.isPlayRequested, "salto durante a reprodução continua tocando")
     check(abs(eng.position - Int64(10 * p.sampleRate) - 9600) < 4096, "salto aplicado na posição pedida (\(eng.position))")
     eng.pause()
+
+    // 4. Paradas do roteiro: para no ponto exato, em silêncio, e só segue com uma nova ordem
+    _ = try render(8192)
+    if seq.count >= 4 {
+        let sr = Int64(p.sampleRate)
+        let h = seq[3].start // início da música 4, depois da pausa temporizada
+        eng.setHolds([h])
+        eng.seek(to: h - 3 * sr)
+        eng.play()
+        let before = try render(Int(4 * sr))
+        check(eng.heldAt == h && eng.position == h && !eng.isPlayRequested, "para na parada do roteiro (\(eng.position) vs \(h))")
+        let lead = Int(3 * sr)
+        var d3: Float = 0
+        var at3 = 0
+        for i in (ramp + 64)..<(lead - ramp - 2) where abs(before[i] - ref[Int(h) - lead + i]) > d3 { d3 = abs(before[i] - ref[Int(h) - lead + i]); at3 = i }
+        if d3 >= 1e-4 { print("detalhe da parada: i=\(at3) de \(lead), motor \(before[at3]) ref \(ref[Int(h) - lead + at3]), h=\(h), seq3.end=\(seq[2].end), primeiro não nulo \(before.firstIndex { $0 != 0 } ?? -1)") }
+        check(d3 < 1e-4, "até a parada, igual à referência (\(d3))")
+        check(before[lead...].allSatisfy { $0 == 0 }, "depois da parada, silêncio")
+        _ = try render(48_000)
+        check(eng.position == h && eng.heldAt == h, "parado na parada não anda")
+        eng.play()
+        let after = try render(48_000)
+        check(eng.heldAt == nil && eng.isPlayRequested, "nova ordem segue depois da parada")
+        var d4: Float = 0
+        for i in (ramp + 64)..<after.count { d4 = max(d4, abs(after[i] - ref[Int(h) + i])) }
+        check(d4 < 1e-4, "segue do ponto da parada, igual à referência (\(d4))")
+        eng.pause()
+        _ = try render(8192)
+        // No meio da música: rampa curta até o ponto, sem estalo
+        let h2 = seq[0].start + 10 * sr
+        eng.setHolds([h2, h])
+        eng.seek(to: h2 - sr)
+        eng.play()
+        let mid = try render(Int(2 * sr))
+        let edge = Int(sr)
+        let tail = mid[(edge - 8)..<edge].map { abs($0) }.max() ?? 1
+        let body = mid[(edge - 4800)..<(edge - 2400)].map { abs($0) }.max() ?? 0
+        check(eng.position == h2 && eng.heldAt == h2, "parada no meio da música")
+        check(body > 0.05 && tail < body * 0.05, "chega à parada em rampa, sem estalo (fim \(tail), antes \(body))")
+        check(mid[edge...].allSatisfy { $0 == 0 }, "silêncio depois da parada no meio da música")
+        eng.seek(to: 0)
+        check(eng.heldAt == nil, "salto tira o estado de parada")
+        _ = try render(8192)
+        // Sem paradas: passa direto
+        eng.setHolds([])
+        eng.seek(to: h2 - sr)
+        eng.play()
+        _ = try render(Int(2 * sr))
+        check(eng.heldAt == nil && eng.isPlayRequested && eng.position > h2, "sem paradas, passa direto")
+        eng.pause()
+    }
 }
 
 var args = Array(CommandLine.arguments.dropFirst())
@@ -322,6 +373,139 @@ if let i = args.firstIndex(of: "--engine"), i + 1 < args.count {
     do { try engineCheck(projectURL: URL(fileURLWithPath: args[i + 1])) } catch { failures += 1; print("FALHA motor: \(error)") }
     args.removeSubrange(i...(i + 1))
 }
+// Roteiro: anotações presas à música, leitura de projeto antigo e texto de importação.
+do {
+    var p = makeSequenceProject(lengthsSec: [10, 8, 6], links: [(.cut, 0), (.pause, 3)])
+    // M0 0–10, M1 10–18, pausa 3, M2 21–27
+    let a = p.placed(ShowNote(text: "Luz azul", kind: .luz), at: 12_000)      // 2 s dentro de M1
+    let b = p.placed(ShowNote(text: "Fecha a cortina", kind: .cortina), at: 19_500) // na pausa → de M1
+    let c = p.placed(ShowNote(text: "Abertura", kind: .inicio), at: 0)
+    check(a.songID == p.songs[1].id && a.offset == 2_000, "anotação presa à música em que cai")
+    check(b.songID == p.songs[1].id && b.offset == 9_500, "anotação na pausa fica com a música anterior")
+    check(c.songID == p.songs[0].id && c.offset == 0, "anotação no início fica com a primeira música")
+    p.noteList = [a, b, c]
+    check(p.timedNotes().map(\.time) == [0, 12_000, 19_500], "anotações em ordem de tempo")
+    // Pausa maior: a anotação da M2 acompanha; a da M1 não muda.
+    let d = p.placed(ShowNote(text: "Cenário 2", kind: .cenario), at: 22_000)
+    p.noteList.append(d)
+    p.links[1].duration = 5
+    p.applySequenceLayout()
+    check(p.time(of: d) == 24_000 && p.time(of: a) == 12_000, "anotação anda junto quando a pausa muda")
+    // Música removida: a anotação fica no tempo que tinha.
+    let before = p
+    p.songs.remove(at: 1)
+    p.clips.removeAll { before.songs[1].clipIDs.contains($0.id) }
+    p.reanchorNotes(previous: before)
+    check(p.noteList.first { $0.id == a.id }?.songID == nil && p.noteList.first { $0.id == a.id }?.offset == 12_000,
+          "música removida: anotação fica fixa no tempo")
+    // Projeto sem roteiro grava sem a chave e projeto antigo (sem a chave) abre.
+    let empty = makeSequenceProject(lengthsSec: [5], links: [])
+    let json = String(data: try ProjectStore.encode(empty), encoding: .utf8) ?? ""
+    check(!json.contains("\"notes\""), "projeto sem roteiro não grava a chave notes")
+    check((try? ProjectStore.decode(Data(json.utf8)))?.noteList.isEmpty == true, "projeto antigo abre sem roteiro")
+    let rt = try ProjectStore.decode(ProjectStore.encode(p))
+    check(rt.noteList == p.noteList, "roteiro grava e lê igual")
+    // Texto
+    check(ScriptText.parseTime("03:09.50") == 189.5 && ScriptText.parseTime("1:02:03") == 3723 && ScriptText.parseTime("12,5") == 12.5,
+          "tempo em mm:ss.cc, h:mm:ss e vírgula")
+    check(ScriptText.parseTime("3:75") == nil && ScriptText.parseTime("abc") == nil, "tempo inválido recusado")
+    let q = makeSequenceProject(lengthsSec: [10, 8], links: [(.cut, 0)])
+    let r = ScriptText.parse("""
+    # comentário
+    00:00\tinício\tAbrem as cortinas
+    2+00:03\tluz\tAzul geral
+    00:15\t2+00:05\tCortina\tFecha
+    00:17 cenário Troca rápida
+    00:18 Aviso sem tipo
+    xx\tluz\tinválida
+    """)
+    check(r.lines.count == 5 && r.errors.count == 1, "texto do roteiro: 5 linhas e 1 erro (\(r.errors))")
+    let (ns, errs) = ScriptText.notes(from: r.lines, in: q)
+    check(errs.isEmpty && ns.count == 5, "linhas viram anotações")
+    var q2 = q; q2.noteList = ns
+    check(q2.timedNotes().map { q2.seconds($0.time) } == [0, 13, 15, 17, 18], "tempos das anotações importadas")
+    check(ns[3].kind == .cenario && ns[4].kind == .geral && ns[4].text == "Aviso sem tipo", "tipo com acento e linha sem tipo")
+    let back = ScriptText.notes(from: ScriptText.parse(ScriptText.export(q2)).lines, in: q2).notes
+    check(back.map(\.offset) == q2.noteList.map(\.offset) && back.map(\.songID) == q2.noteList.map(\.songID), "exportar e importar de volta dá o mesmo roteiro")
+    check(ScriptText.notes(from: ScriptText.parse("9+00:01\tluz\tX").lines, in: q).errors.count == 1, "música inexistente vira erro")
+    // Situações prontas e do espetáculo
+    let cat = NoteTag.catalog
+    check(Set(cat.map(\.id)).count == cat.count && Set(cat.map { foldName($0.name) }).count == cat.count, "situações prontas sem repetição")
+    check(cat.allSatisfy { t in NoteKind.parse(t.name) == nil }, "nenhuma situação pronta tem nome de tipo")
+    check(NoteTag.match("blackout", in: cat)?.id == "blecaute" && NoteTag.match("1o sinal", in: cat)?.id == "sinal-1"
+          && NoteTag.matchName("1º SINAL", in: cat)?.id == "sinal-1" && NoteTag.match("stand by", in: cat)?.id == "posiciona",
+          "situação por nome, sem acento e por outro nome")
+    let sr = ScriptText.parse("""
+    situação: Entrada do 9º ano = elenco
+    00:05 Deixa: quando a Clara sai
+    00:06 Posiciona a música
+    00:07\t\tMúsica direto\t
+    00:08 Entrada da Clara
+    00:09 segue
+    00:10 Fecha a cortina — troca para a neve
+    00:11 Entrada do 9o ano
+    00:12\t\tLuz\t
+    """)
+    let nt = sr.newTags.first
+    check(sr.errors.isEmpty && sr.lines.count == 8 && sr.newTags.count == 1 && nt?.kind == .elenco, "texto com situações: 8 linhas e 1 situação nova (\(sr.errors))")
+    check(sr.lines.map(\.tag) == ["deixa", "posiciona", "musica-direto", nil, "musica-direto", "fecha-cortina", nt?.id, nil],
+          "situação reconhecida em cada linha (\(sr.lines.map { $0.tag ?? "-" }))")
+    check(sr.lines.map(\.text) == ["quando a Clara sai", "", "", "Entrada da Clara", "", "troca para a neve", "", ""]
+          && sr.lines[7].kind == .luz && sr.lines[0].kind == .musica, "texto livre fica livre e situação sem texto vale")
+    var sp = q
+    sp.noteTagList = sr.newTags
+    sp.noteList = ScriptText.notes(from: sr.lines, in: sp).notes
+    check(sp.noteChip(sp.noteList[0]) == "Deixa" && sp.noteChip(sp.noteList[3]) == nil && sp.noteChip(sp.noteList[7]) == "Luz"
+          && sp.noteChip(ShowNote(text: "x", kind: .cortina, tag: "sumiu")) == "Cortina", "nome na etiqueta: situação, tipo ou nada")
+    // Exportar e importar num projeto sem a situação própria: ela é recriada e as anotações batem.
+    let exported = ScriptText.export(sp)
+    let back2 = ScriptText.parse(exported, tags: q.allNoteTags)
+    var sp2 = q
+    sp2.noteTagList = back2.newTags
+    sp2.noteList = ScriptText.notes(from: back2.lines, in: sp2).notes
+    check(back2.errors.isEmpty && sp2.noteTagList.map(\.name) == ["Entrada do 9º ano"]
+          && sp2.timedNotes().map { sp2.noteChip($0.note) ?? "" } == sp.timedNotes().map { sp.noteChip($0.note) ?? "" }
+          && sp2.timedNotes().map(\.time) == sp.timedNotes().map(\.time), "exportar e importar leva as situações próprias")
+    check(sp.noteTagNameProblem("deixa") != nil && sp.noteTagNameProblem("LUZ") != nil
+          && sp.noteTagNameProblem("Entrada do 9o ano") != nil && sp.noteTagNameProblem("Entrada do 8º ano") == nil
+          && sp.noteTagNameProblem("Entrada do 9º ano", excluding: nt?.id) == nil, "nome de situação nova conferido")
+    if let id = nt?.id {
+        sp.updateNoteTag(id, kind: .cenario)
+        check(sp.noteList[6].kind == .cenario, "mudar o tipo da situação muda a cor das anotações dela")
+        sp.removeNoteTag(id)
+        check(sp.noteTagList.isEmpty && sp.noteList[6].tag == nil && sp.noteList[6].text == "Entrada do 9º ano",
+              "apagar a situação deixa o nome no texto")
+    }
+    let rt2 = try ProjectStore.decode(ProjectStore.encode(sp2))
+    check(rt2.noteTagList == sp2.noteTagList && rt2.noteList == sp2.noteList, "situações gravam e leem igual")
+    // Paradas: a situação diz se para e espera o operador; a anotação pode mudar só para ela.
+    var hp = q
+    let deixa = hp.placed(ShowNote(text: "", kind: .musica, tag: "deixa"), at: 10_000)
+    let posiciona = hp.placed(ShowNote(text: "", kind: .musica, tag: "posiciona"), at: 9_000)
+    let pausa = hp.placed(ShowNote(text: "troca", kind: .pausa), at: 15_000)
+    var direto = hp.placed(ShowNote(text: "", kind: .cortina, tag: "fecha-cortina"), at: 12_000)
+    direto.stop = false
+    let custom = NoteTag(name: "Troca para a neve", kind: .cenario, stops: true)
+    hp.noteTagList = [custom]
+    let neve = hp.placed(ShowNote(text: "", kind: .cenario, tag: custom.id), at: 16_000)
+    hp.noteList = [deixa, posiciona, pausa, direto, neve]
+    check(hp.noteStops(deixa) && !hp.noteStops(posiciona) && hp.noteStops(pausa) && !hp.noteStops(direto) && hp.noteStops(neve),
+          "para: Deixa, Pausa e a do espetáculo; segue: Posiciona e Fecha a cortina marcada para seguir")
+    check(hp.holdTimes() == [10_000, 15_000, 16_000], "tempos das paradas (\(hp.holdTimes()))")
+    let ht = ScriptText.parse(ScriptText.export(hp), tags: q.allNoteTags)
+    var hp2 = q
+    hp2.noteTagList = ht.newTags
+    hp2.noteList = ScriptText.notes(from: ht.lines, in: hp2).notes
+    check(ht.errors.isEmpty && hp2.holdTimes() == hp.holdTimes() && hp2.noteTagList.first?.stops == true,
+          "texto leva as paradas: (segue), (para) e a situação que para (\(ht.errors))")
+    let sm = ScriptText.parse("00:05 Deixa (segue) quando a Clara sai\n00:06\t\tLuz geral (para)\t")
+    check(sm.lines.map(\.stop) == [false, true] && sm.lines[0].text == "quando a Clara sai" && sm.lines[1].tag == "luz-geral",
+          "(segue) e (para) no texto (\(sm.errors))")
+} catch {
+    failures += 1
+    print("FALHA roteiro: \(error)")
+}
+
 if let i = args.firstIndex(of: "--demo"), i + 1 < args.count {
     do { try writeDemo(to: URL(fileURLWithPath: args[i + 1])) } catch { failures += 1; print("FALHA demo: \(error)") }
     args.removeSubrange(i...(i + 1))

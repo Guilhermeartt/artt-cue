@@ -23,6 +23,7 @@ O nome vem de *cue*, a deixa do teatro: o sinal combinado para a próxima músic
 - **Volume no tempo:** pontos de volume por clipe, ganho base e fades de entrada e saída.
 - **Agulha A e agulha B:** a régua move a reprodução (A); clicar nas faixas, ou ⌥→ / ⌥←, prepara a agulha B na próxima música sem mexer no som. O botão **Tocar B** corta a música atual na hora (rampa de 5 ms, sem estalo) e toca só a música de B.
 - **Painel de andamento** (barra da direita, liga e desliga com ⌥⌘P): música atual com anel de porcentagem, decorrido e quanto falta, barra até a metade e o fim; contagem até a próxima música com a transição; o espetáculo inteiro em barra colorida por música, com quanto falta para terminar e a hora prevista do fim. Cada quadro pode ser ligado ou desligado.
+- **Roteiro do espetáculo** (faixa embaixo das trilhas, ⌥⌘R): anotações no tempo que seguem a timeline como legenda — a atual e a próxima com contagem, também no painel. Cada anotação tem uma **situação** (42 prontas, como Deixa, Posiciona a música, Música direto, Fecha a cortina, Blecaute, 3º sinal; ou as criadas para o espetáculo) e um texto livre, e acompanha a música em que cai. As marcadas com ⏸ (Deixa, Fecha a cortina, Intervalo…) **param a música ali e esperam o operador** — espaço continua; cada anotação pode mudar isso, e Roteiro › Respeitar as paradas liga ou desliga todas. Cria com o botão direito na faixa, duplo clique ou ⌥⌘N, ajusta arrastando, e o roteiro inteiro entra e sai como texto (menu Roteiro).
 - **Controle de navegação externo** (botão giratório Bluetooth): a roda comum anda a timeline na horizontal quando as trilhas cabem na tela; ⌃← / ⌃→ dão zoom; o aperto (⌘ sozinho ou ⌘Espaço) mostra a timeline inteira. Enquanto o app está na frente, o atalho do Spotlight fica desligado e volta ao sair. Para descobrir o que outro controle manda: `--registrar-entrada <arquivo>`.
 - **Navegação que nunca mexe no som:** rolar, dar zoom, vista geral e "Acompanhar" (a vista segue a agulha, ligado ou desligado só por você).
 - **Importa sessões multitrack do Audition (`.sesx`)** e atualiza o projeto quando a sessão é editada de novo, com relatório do que foi transformado ou não é suportado. Veja a [matriz de compatibilidade](docs/SESX-compatibilidade.md).
@@ -84,6 +85,7 @@ swift run -c release PlayerChecks --engine <projeto.espetaculo>  # motor real co
 | ← → ↑ ↓, roda, pinça | Navegam a vista, nunca a reprodução |
 | ⌘L | Leva a vista até a agulha |
 | ⌥⌘P | Mostra / oculta o painel de andamento |
+| ⌥⌘N / ⌥⌘R | Nova anotação do roteiro na agulha / mostra ou oculta a faixa do roteiro |
 | ⌘I / ⇧⌘U | Importar / atualizar do Audition |
 | ⌘/ | Lista completa de atalhos |
 
@@ -99,7 +101,7 @@ swift run -c release PlayerChecks --engine <projeto.espetaculo>  # motor real co
 
 ## Estado
 
-Versão 0.3, em uso de ensaio. Ainda não suporta pan, automação de volume de trilha, time stretch, efeitos e mídia com mais de dois canais. Na importação, esses itens são avisados e ignorados.
+Versão 0.4, em uso de ensaio. Ainda não suporta pan, automação de volume de trilha, time stretch, efeitos e mídia com mais de dois canais. Na importação, esses itens são avisados e ignorados.
 
 Sugestões e correções são bem-vindas: abra uma *issue* ou um *pull request*.
 
@@ -117,6 +119,7 @@ Sugestões e correções são bem-vindas: abra uma *issue* ou um *pull request*.
 - Waveform timeline with coloured, named songs; cuts, crossfades and timed pauses; per-clip volume points and fades.
 - **DJ-style A/B needles:** park needle B on the next song (click the tracks or press ⌥→), then hit **Tocar B** ("Play B") to cut to it instantly. Only B's song is heard.
 - Optional **progress panel** (⌥⌘P): current song ring and progress bar, countdown to the next cue, and the whole show as a coloured bar with time left and estimated end.
+- **Show script lane:** timed cues under the tracks (42 built-in situations such as standby, curtain, blackout, plus your own) that follow the timeline like subtitles; cues marked ⏸ stop the music right there and wait for the operator.
 - Imports and re-syncs **Adobe Audition multitrack sessions (`.sesx`)**, with a compatibility report.
 - Lightweight: `AVAudioEngine` with a custom real-time mixer; about 3–8% CPU while playing on Apple Silicon.
 

@@ -18,6 +18,8 @@ enum Palette {
     static let ghost = NSColor(calibratedRed: 1.0, green: 0.85, blue: 0.35, alpha: 1)
     static let cue = NSColor(calibratedRed: 0.25, green: 0.82, blue: 1.0, alpha: 1)
     static let envelope = NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.25, alpha: 1)
+    static let notesLane = NSColor(calibratedWhite: 0.095, alpha: 1)
+    static let notesStrip = NSColor(calibratedWhite: 0.06, alpha: 1)
 
     static func clipFill(_ c: ClipColor) -> NSColor {
         c == .cinza ? NSColor(calibratedWhite: 0.28, alpha: 1)
@@ -62,6 +64,11 @@ final class TimelineNSView: NSView {
     // Geometria
     let rulerHeight: CGFloat = 46
     let overviewHeight: CGFloat = 30
+    /// Faixa do roteiro (anotações no tempo), entre as trilhas e a vista geral: no mínimo esta
+    /// altura; ocupa todo o espaço que as trilhas deixam livre.
+    let notesLaneHeight: CGFloat = 112
+    /// Legenda (anotação atual e próxima): maior quando a faixa tem altura de sobra.
+    var notesStripHeight: CGFloat { notesHeight >= 220 ? 44 : 28 }
     let headerWidth: CGFloat = 150
     private(set) var trackHeight: CGFloat = 116
     let titleHeight: CGFloat = 18
@@ -82,6 +89,15 @@ final class TimelineNSView: NSView {
     private var overviewDrag = false
     private var draggingPoint: (clip: UUID, point: UUID)?
     private var linkRects: [(UUID, NSRect)] = []
+    // Roteiro
+    private var noteRects: [(UUID, NSRect)] = []
+    private var addNoteRect = NSRect.zero
+    private var timedNotes: [(note: ShowNote, time: Int64)] = []
+    private var currentNoteID: UUID?
+    private var noteDrag: (id: UUID, grabDX: CGFloat, startX: CGFloat, began: Bool)?
+    private var noteDragLabel: String?
+    private let noteNowText = CATextLayer()
+    private let noteNextText = CATextLayer()
 
     private let playheadLayer = CALayer()
     private let playheadHead = CAShapeLayer()
@@ -149,6 +165,15 @@ final class TimelineNSView: NSView {
         cueTag.alignmentMode = .center
         cueTag.zPosition = 11
         for l in [cueLayer, cueTag, overviewCue] { l.isHidden = true }
+        for t in [noteNowText, noteNextText] {
+            t.isWrapped = false
+            t.truncationMode = .end
+            t.zPosition = 8
+            t.isHidden = true
+            t.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "hidden": NSNull()]
+            layer?.addSublayer(t)
+        }
+        noteNextText.alignmentMode = .right
         for l in [playheadLayer, playheadHead, overviewHead, hoverLine, hoverText, edgeBadge, cueLayer, cueTag, overviewCue] {
             layer?.addSublayer(l)
         }
@@ -162,6 +187,8 @@ final class TimelineNSView: NSView {
         hoverText.contentsScale = scale
         edgeBadge.contentsScale = scale
         cueTag.contentsScale = scale
+        noteNowText.contentsScale = scale
+        noteNextText.contentsScale = scale
     }
 
     override func updateTrackingAreas() {
@@ -182,8 +209,16 @@ final class TimelineNSView: NSView {
     func laneTop(_ i: Int) -> CGFloat { rulerHeight + CGFloat(i) * trackHeight - scrollY }
     var contentWidth: CGFloat { max(1, bounds.width - headerWidth) }
     var visibleSeconds: Double { Double(contentWidth / pxPerSec) }
-    /// Base da área das trilhas (acima da vista geral).
-    var tracksBottom: CGFloat { bounds.height - overviewHeight }
+    var overviewTop: CGFloat { bounds.height - overviewHeight }
+    var notesHeight: CGFloat {
+        guard model?.showNotesLane == true else { return 0 }
+        // +20: a mesma folga de clampScroll e da roda comum (trilhas "cabem" na altura).
+        let tracksH = CGFloat(project?.tracks.count ?? 0) * trackHeight + 20
+        return max(notesLaneHeight, floor(overviewTop - rulerHeight - tracksH))
+    }
+    var notesTop: CGFloat { overviewTop - notesHeight }
+    /// Base da área das trilhas (acima do roteiro e da vista geral).
+    var tracksBottom: CGFloat { notesTop }
     var tracksAreaHeight: CGFloat { max(1, tracksBottom - rulerHeight) }
     var totalSeconds: Double { project.map { $0.seconds($0.duration) } ?? 0 }
 
@@ -255,9 +290,29 @@ final class TimelineNSView: NSView {
     // MARK: Atualizações vindas do modelo
 
     func projectDidChange() {
+        rebuildNoteCache()
         clampScroll()
         needsDisplay = true
         updatePlayhead(force: true)
+    }
+
+    /// Roteiro alterado (sem mudança no som).
+    func notesDidChange() {
+        rebuildNoteCache()
+        needsDisplay = true
+        updatePlayhead(force: true)
+    }
+
+    func notesLaneChanged() {
+        fitTracks()
+        clampScroll()
+        needsDisplay = true
+        updatePlayhead(force: true)
+    }
+
+    private func rebuildNoteCache() {
+        timedNotes = project?.timedNotes() ?? []
+        lastStripKey = ""
     }
 
     func zoomToFit() {
@@ -275,7 +330,8 @@ final class TimelineNSView: NSView {
         guard bounds.height > 200 else { needsTrackFit = true; return }
         needsTrackFit = false
         let n = CGFloat(max(1, project?.tracks.count ?? 1))
-        trackHeight = max(64, min(200, floor((tracksAreaHeight - 4) / n)))
+        let lane: CGFloat = model?.showNotesLane == true ? notesLaneHeight : 0
+        trackHeight = max(64, min(200, floor((overviewTop - rulerHeight - lane - 4) / n)))
         scrollY = 0
         needsDisplay = true
     }
@@ -284,6 +340,7 @@ final class TimelineNSView: NSView {
         trackHeight = max(48, min(260, (trackHeight * factor).rounded()))
         clampScroll()
         needsDisplay = true
+        updatePlayhead(force: true)
     }
 
     /// Enquadra um intervalo (em segundos) com uma pequena margem.
@@ -350,6 +407,7 @@ final class TimelineNSView: NSView {
 
     func updatePlayhead(force: Bool = false) {
         guard let m = model else { return }
+        updateNoteStrip(m)
         let s = m.project.seconds(m.clock.position)
         if m.follow && m.isPlaying {
             // Acompanhamento por página: só redesenha o conteúdo ao virar a página.
@@ -367,9 +425,9 @@ final class TimelineNSView: NSView {
         let visible = px >= headerWidth - 1 && px <= bounds.width + 1
         playheadLayer.isHidden = !visible
         playheadHead.isHidden = !visible
-        playheadLayer.frame = CGRect(x: px - 1, y: 0, width: 2, height: tracksBottom)
+        playheadLayer.frame = CGRect(x: px - 1, y: 0, width: 2, height: overviewTop)
         playheadHead.position = CGPoint(x: px, y: rulerHeight - 10)
-        overviewHead.frame = CGRect(x: headerWidth + CGFloat(s) * overviewScale - 1, y: tracksBottom + 1, width: 2, height: overviewHeight - 1)
+        overviewHead.frame = CGRect(x: headerWidth + CGFloat(s) * overviewScale - 1, y: overviewTop + 1, width: 2, height: overviewHeight - 1)
         overviewHead.isHidden = m.project.clips.isEmpty
 
         // Agulha fora da vista: indicador na borda, que reenquadra ao clicar.
@@ -403,7 +461,7 @@ final class TimelineNSView: NSView {
         let visible = cx >= headerWidth - 1 && cx <= bounds.width + 1
         cueLayer.isHidden = !visible
         cueTag.isHidden = false
-        cueLayer.frame = CGRect(x: cx - 1, y: rulerHeight - 2, width: 2, height: tracksBottom - rulerHeight + 2)
+        cueLayer.frame = CGRect(x: cx - 1, y: rulerHeight - 2, width: 2, height: overviewTop - rulerHeight + 2)
         var label = "B \(Timecode.format(s, centis: false))"
         if !visible { label = cx > bounds.width ? "\(label) ▶" : "◀ \(label)" }
         if label != lastCueText { cueTag.string = label; lastCueText = label }
@@ -411,7 +469,7 @@ final class TimelineNSView: NSView {
         let tx = visible ? min(max(cx - w / 2, headerWidth + 2), bounds.width - w - 2)
                          : (cx > bounds.width ? bounds.width - w - 6 : headerWidth + 6)
         cueTag.frame = CGRect(x: tx, y: visible ? rulerHeight - 16 : rulerHeight + 28, width: w, height: 14)
-        overviewCue.frame = CGRect(x: headerWidth + CGFloat(s) * overviewScale - 1, y: tracksBottom + 1, width: 2, height: overviewHeight - 1)
+        overviewCue.frame = CGRect(x: headerWidth + CGFloat(s) * overviewScale - 1, y: overviewTop + 1, width: 2, height: overviewHeight - 1)
         overviewCue.isHidden = false
     }
 
@@ -457,6 +515,7 @@ final class TimelineNSView: NSView {
             guard let lane = p.tracks.firstIndex(where: { $0.id == c.trackID }) else { continue }
             drawClip(c, lane: lane, project: p, ctx: ctx)
         }
+        drawHoldLines(p)
         if p.mode == .sequence { drawLinks(p) }
         if p.clips.isEmpty { drawEmptyHint() }
         ctx.restoreGState()
@@ -481,6 +540,7 @@ final class TimelineNSView: NSView {
         NSRect(x: headerWidth - 1, y: rulerHeight, width: 1, height: tracksAreaHeight).fill()
         ctx.restoreGState()
 
+        if notesHeight > 0 { drawNotesLane(p, ticks: ticks) }
         drawRuler(p, ticks: ticks)
         drawOverview(p)
 
@@ -489,7 +549,7 @@ final class TimelineNSView: NSView {
             let gx = x(g)
             let path = NSBezierPath()
             path.move(to: NSPoint(x: gx, y: 0))
-            path.line(to: NSPoint(x: gx, y: tracksBottom))
+            path.line(to: NSPoint(x: gx, y: overviewTop))
             path.setLineDash([5, 4], count: 2, phase: 0)
             path.lineWidth = 1.5
             let gc = cueDrag ? Palette.cue : Palette.ghost
@@ -573,7 +633,7 @@ final class TimelineNSView: NSView {
 
     /// Vista geral: o espetáculo inteiro em miniatura; arrastar move só o enquadramento.
     private func drawOverview(_ p: Project) {
-        let top = tracksBottom
+        let top = overviewTop
         Palette.overview.setFill()
         NSRect(x: 0, y: top, width: bounds.width, height: overviewHeight).fill()
         NSColor(calibratedWhite: 0, alpha: 0.6).setFill()
@@ -590,6 +650,11 @@ final class TimelineNSView: NSView {
                            width: max(1, CGFloat(p.seconds(c.length)) * scale), height: max(1.5, rowH - 1))
             Palette.clipTitle(c.color).setFill()
             r.fill()
+        }
+        // Anotações do roteiro: marcas finas no alto da vista geral
+        for (n, t) in timedNotes {
+            n.kind.nsColor.setFill()
+            NSRect(x: headerWidth + CGFloat(p.seconds(t)) * scale - 0.5, y: top + 1, width: 1.5, height: 6).fill()
         }
         // Janela visível
         let vx0 = headerWidth + CGFloat(max(0, scrollSec)) * scale
@@ -789,11 +854,328 @@ final class TimelineNSView: NSView {
         }
     }
 
+    // MARK: Roteiro (anotações no tempo)
+
+    /// Faixa do roteiro: cada anotação é uma linha no tempo com etiqueta (tipo e texto); embaixo,
+    /// a legenda viva com a anotação atual e a próxima (camadas atualizadas pelo relógio).
+    private func drawNotesLane(_ p: Project, ticks: (major: Double, minor: Double)) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let top = notesTop, h = notesHeight
+        let stripTop = top + h - notesStripHeight
+        let lane = NSRect(x: headerWidth, y: top, width: contentWidth, height: h)
+        Palette.notesLane.setFill()
+        lane.fill()
+
+        // Cabeçalho
+        Palette.header.setFill()
+        NSRect(x: 0, y: top, width: headerWidth, height: h).fill()
+        text("ROTEIRO", at: NSPoint(x: 10, y: top + 8), size: 12, weight: .semibold, color: Palette.text)
+        let n = timedNotes.count
+        let holds = timedNotes.filter { p.noteStops($0.note) }.count
+        var count = n == 0 ? "sem anotações" : (n == 1 ? "1 anotação" : "\(n) anotações")
+        if holds > 0 { count += model?.holdsEnabled == true ? " · \(holds) ⏸" : " · paradas desligadas" }
+        text(count, at: NSPoint(x: 10, y: top + 25), size: 10,
+             color: holds > 0 && model?.holdsEnabled != true ? NSColor.systemOrange : Palette.dim, maxWidth: headerWidth - 16)
+        addNoteRect = NSRect(x: 10, y: top + 44, width: headerWidth - 20, height: 20)
+        NSColor(calibratedWhite: 1, alpha: 0.08).setFill()
+        NSBezierPath(roundedRect: addNoteRect, xRadius: 5, yRadius: 5).fill()
+        NSColor(calibratedWhite: 1, alpha: 0.25).setStroke()
+        NSBezierPath(roundedRect: addNoteRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5).stroke()
+        text("+ na agulha  ⌥⌘N", at: NSPoint(x: addNoteRect.minX + 8, y: addNoteRect.minY + 3), size: 11, weight: .medium, color: Palette.text)
+        text("duplo clique: nova livre", at: NSPoint(x: 10, y: top + 70), size: 9, color: Palette.dim)
+        text("botão direito: situações", at: NSPoint(x: 10, y: top + 82), size: 9, color: Palette.dim)
+        text("arraste: ajusta o tempo", at: NSPoint(x: 10, y: top + 94), size: 9, color: Palette.dim)
+        NSColor(calibratedWhite: 0, alpha: 0.6).setFill()
+        NSRect(x: 0, y: top, width: bounds.width, height: 1).fill()
+        NSRect(x: headerWidth - 1, y: top, width: 1, height: h).fill()
+
+        ctx.saveGState()
+        ctx.clip(to: lane)
+        // grade e inícios das músicas, discretos
+        Palette.grid.setFill()
+        var t = (scrollSec / ticks.major).rounded(.down) * ticks.major
+        while x(t) < bounds.width {
+            NSRect(x: x(t), y: top + 1, width: 1, height: stripTop - top - 1).fill()
+            t += ticks.major
+        }
+        for mk in markers() {
+            Palette.clipTitle(mk.color).withAlphaComponent(0.3).setFill()
+            NSRect(x: x(mk.sec), y: top + 1, width: 1, height: stripTop - top - 1).fill()
+        }
+        // faixa da legenda
+        Palette.notesStrip.setFill()
+        NSRect(x: headerWidth, y: stripTop, width: contentWidth, height: notesStripHeight).fill()
+
+        // etiquetas, em até 3 linhas para não se sobreporem
+        noteRects.removeAll()
+        let rows = max(3, min(10, Int((stripTop - top - 8) / 24)))
+        var rowEnd = [CGFloat](repeating: -.infinity, count: rows)
+        let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        for (note, nt) in timedNotes {
+            let nx = x(p.seconds(nt))
+            if nx > bounds.width + 2 { break }
+            let label = flagLabel(note, p)
+            let w = min(320, (label as NSString).size(withAttributes: [.font: font]).width + 14)
+            if nx + w < headerWidth - 2 { continue }
+            let row = rowEnd.firstIndex { $0 <= nx - 3 } ?? rowEnd.indices.min { rowEnd[$0] < rowEnd[$1] }!
+            let rect = NSRect(x: nx, y: top + 6 + CGFloat(row) * 24, width: w, height: 20)
+            rowEnd[row] = rect.maxX
+            let selected = model?.selectedNote == note.id
+            let current = currentNoteID == note.id
+            note.kind.nsColor.withAlphaComponent(selected || current ? 1 : 0.75).setFill()
+            NSRect(x: nx - 0.75, y: top + 1, width: 1.5, height: stripTop - top - 1).fill()
+            let shape = NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4)
+            (selected ? note.kind.nsColor : (current ? note.kind.flagBright : note.kind.flagFill)).setFill()
+            shape.fill()
+            if selected {
+                NSColor.white.setStroke()
+                shape.lineWidth = 1.5
+                shape.stroke()
+            }
+            ctx.saveGState()
+            ctx.clip(to: rect.insetBy(dx: 2, dy: 0))
+            text(label, at: NSPoint(x: rect.minX + 7, y: rect.minY + 3), size: 11, weight: .semibold, color: selected ? .black : .white)
+            ctx.restoreGState()
+            noteRects.append((note.id, rect))
+        }
+        if let label = noteDragLabel {
+            let size = (label as NSString).size(withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)])
+            let box = NSRect(x: headerWidth + 8, y: stripTop + 5, width: size.width + 12, height: 18)
+            NSColor(calibratedWhite: 0, alpha: 0.85).setFill()
+            NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4).fill()
+            text(label, at: NSPoint(x: box.minX + 6, y: box.minY + 2), size: 11, color: Palette.ghost, mono: true)
+        }
+        ctx.restoreGState()
+    }
+
+    /// A anotação para a música e espera o operador (e as paradas estão ligadas).
+    private func stops(_ n: ShowNote, _ p: Project) -> Bool { model?.holdsEnabled == true && p.noteStops(n) }
+
+    private func flagLabel(_ n: ShowNote, _ p: Project) -> String {
+        let mark = stops(n, p) ? "⏸ " : ""
+        guard let chip = p.noteChip(n) else { return mark + (n.text.isEmpty ? "(sem texto)" : n.text) }
+        return mark + (n.text.isEmpty ? chip.uppercased() : "\(chip.uppercased())  \(n.text)")
+    }
+
+    /// Paradas do roteiro também nas faixas: linha tracejada onde a música para e espera.
+    private func drawHoldLines(_ p: Project) {
+        guard model?.holdsEnabled == true, notesHeight > 0 || !timedNotes.isEmpty else { return }
+        for (n, t) in timedNotes where p.noteStops(n) {
+            let hx = x(p.seconds(t))
+            guard hx >= headerWidth - 2, hx <= bounds.width + 2 else { continue }
+            let path = NSBezierPath()
+            path.move(to: NSPoint(x: hx, y: rulerHeight))
+            path.line(to: NSPoint(x: hx, y: tracksBottom))
+            path.lineWidth = 1.5
+            path.setLineDash([6, 4], count: 2, phase: 0)
+            n.kind.nsColor.withAlphaComponent(0.9).setStroke()
+            path.stroke()
+        }
+    }
+
+    /// Legenda: nome da situação (ou tipo) na cor e o texto.
+    private func stripText(_ n: ShowNote, _ p: Project, chipFont: NSFont, textFont: NSFont, textColor: NSColor) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        let chip = p.noteChip(n)
+        if let chip {
+            out.append(NSAttributedString(string: chip.uppercased() + (n.text.isEmpty ? "" : "  "), attributes: [.font: chipFont, .foregroundColor: n.kind.nsColor]))
+        }
+        if !n.text.isEmpty || chip == nil {
+            out.append(NSAttributedString(string: n.text.isEmpty ? "(sem texto)" : n.text, attributes: [.font: textFont, .foregroundColor: textColor]))
+        }
+        return out
+    }
+
+    private var lastStripKey = ""
+
+    /// Legenda viva: a anotação que já aconteceu por último e a próxima, com a contagem.
+    private func updateNoteStrip(_ m: AppModel) {
+        let show = notesHeight > 0 && noteDragLabel == nil
+        guard show else {
+            if !noteNowText.isHidden { noteNowText.isHidden = true; noteNextText.isHidden = true }
+            return
+        }
+        let pos = m.clock.position
+        var cur: Int?
+        var nxt: Int?
+        for (i, e) in timedNotes.enumerated() {
+            if e.time <= pos { cur = i } else { nxt = i; break }
+        }
+        let curID = cur.map { timedNotes[$0].note.id }
+        if curID != currentNoteID {
+            currentNoteID = curID
+            needsDisplay = true
+        }
+        let p = m.project
+        let since = cur.map { Int(p.seconds(pos - timedNotes[$0].time)) } ?? -1
+        let until = nxt.map { Int(p.seconds(timedNotes[$0].time - pos)) } ?? -1 // como o painel e a barra de cima
+        let waiting = m.transport == .waiting
+        let key = "\(curID?.uuidString ?? "-")|\(since)|\(nxt ?? -1)|\(until)|\(bounds.width)|\(notesTop)|\(notesStripHeight)|\(waiting)|\(m.holdsEnabled)"
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let stripTop = notesTop + notesHeight - notesStripHeight
+        let large = notesStripHeight >= 44
+        let w = contentWidth
+        noteNowText.frame = CGRect(x: headerWidth + 12, y: stripTop + (large ? 9 : 5), width: w * 0.6 - 18, height: large ? 26 : 18)
+        noteNextText.frame = CGRect(x: headerWidth + w * 0.6, y: stripTop + (large ? 12 : 6), width: w * 0.4 - 12, height: large ? 22 : 18)
+        noteNowText.isHidden = false
+        noteNextText.isHidden = false
+        if key != lastStripKey {
+            lastStripKey = key
+            let big = NSFont.systemFont(ofSize: large ? 18 : 13, weight: .semibold)
+            let small = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+            let now = NSMutableAttributedString()
+            if timedNotes.isEmpty {
+                now.append(NSAttributedString(string: "Roteiro vazio: duplo clique nesta faixa, ou ⌥⌘N para criar uma anotação na agulha.",
+                                              attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: Palette.dim]))
+            } else if let c = cur {
+                let n = timedNotes[c].note
+                if waiting {
+                    now.append(NSAttributedString(string: "⏸ ESPERA  ", attributes: [.font: big, .foregroundColor: NSColor.systemOrange]))
+                }
+                now.append(stripText(n, p, chipFont: big, textFont: big, textColor: .white))
+                now.append(NSAttributedString(string: waiting ? "   espaço continua" : "   há " + Timecode.format(Double(since), centis: false),
+                                              attributes: [.font: small, .foregroundColor: waiting ? NSColor.systemOrange : Palette.dim]))
+            } else {
+                now.append(NSAttributedString(string: "Antes da primeira anotação", attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: Palette.dim]))
+            }
+            noteNowText.string = now
+            let next = NSMutableAttributedString()
+            if let j = nxt {
+                next.append(NSAttributedString(string: "em " + Timecode.format(Double(until), centis: false) + "   ", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: large ? 15 : 12, weight: .bold), .foregroundColor: Palette.ghost]))
+                if stops(timedNotes[j].note, p) {
+                    next.append(NSAttributedString(string: "⏸ ", attributes: [.font: NSFont.systemFont(ofSize: large ? 13 : 11, weight: .bold), .foregroundColor: NSColor.systemOrange]))
+                }
+                next.append(stripText(timedNotes[j].note, p, chipFont: NSFont.systemFont(ofSize: large ? 13 : 11, weight: .bold),
+                                      textFont: NSFont.systemFont(ofSize: large ? 14 : 12, weight: .medium), textColor: Palette.text))
+            } else if !timedNotes.isEmpty {
+                next.append(NSAttributedString(string: "fim do roteiro", attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: Palette.dim]))
+            }
+            noteNextText.string = next
+        }
+        CATransaction.commit()
+    }
+
+    private func noteTimeSec(_ id: UUID) -> Double? {
+        guard let p = project, let e = timedNotes.first(where: { $0.note.id == id }) else { return nil }
+        return p.seconds(e.time)
+    }
+
+    /// Ímã das anotações: inícios das músicas, início e fim, e as agulhas A e B.
+    private func noteSnapped(_ s: Double, free: Bool) -> (Double, String?) {
+        let clamped = max(0, s)
+        guard !free, let m = model else { return (clamped, nil) }
+        var targets = snapTargets()
+        targets.append((m.project.seconds(m.clock.position), "agulha A"))
+        if let c = m.cue { targets.append((m.project.seconds(c), "agulha B")) }
+        var best: (Double, String)?
+        var bestDist = snapDistance
+        for t in targets {
+            let d = abs(x(t.sec) - x(clamped))
+            if d <= bestDist { bestDist = d; best = (t.sec, t.label) }
+        }
+        return best.map { ($0.0, $0.1) } ?? (clamped, nil)
+    }
+
+    private func notesMouseDown(_ event: NSEvent, at p: NSPoint, model m: AppModel) {
+        if p.x < headerWidth {
+            if addNoteRect.contains(p) { popUpNewNoteMenu(at: m.engine.position, model: m, below: addNoteRect) }
+            return
+        }
+        if let hit = noteRects.reversed().first(where: { $0.1.contains(p) }) {
+            m.selectNote(hit.0)
+            if event.clickCount == 2 {
+                m.focusNoteText = hit.0
+                return
+            }
+            let nx = noteTimeSec(hit.0).map { x($0) } ?? p.x
+            noteDrag = (hit.0, p.x - nx, p.x, false)
+            needsDisplay = true
+            return
+        }
+        if event.clickCount == 2 {
+            let (s, _) = noteSnapped(sec(p.x), free: event.modifierFlags.contains(.option))
+            m.addNote(at: m.project.samples(s))
+            return
+        }
+        if m.selectedNote != nil { m.selectNote(nil) }
+    }
+
+    /// Menu para criar uma anotação no tempo `t`: livre, por situação ou uma situação nova.
+    private func newNoteMenu(at t: Int64, model m: AppModel, title: String) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.addItem(.label(title))
+        menu.addItem(.separator())
+        for item in SituationMenu.items(m.project, pick: { k, tag in m.addNote(at: t, kind: k, tag: tag) },
+                                        newTag: { m.newSituationNote(at: t) }) {
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    private func popUpNewNoteMenu(at t: Int64, model m: AppModel, below r: NSRect) {
+        let menu = newNoteMenu(at: t, model: m, title: "Nova anotação na agulha (\(Timecode.format(m.project.seconds(t))))")
+        menu.popUp(positioning: nil, at: NSPoint(x: r.minX, y: r.maxY + 2), in: self)
+    }
+
+    /// Botão direito (ou ⌃ clique) na faixa do roteiro: na etiqueta, troca a situação ou apaga;
+    /// no vazio, cria uma anotação ali já com a situação.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let m = model, notesHeight > 0 else { return nil }
+        let p = convert(event.locationInWindow, from: nil)
+        guard p.y >= notesTop, p.y < overviewTop, p.x >= headerWidth else { return nil }
+        let proj = m.project
+        if let hit = noteRects.reversed().first(where: { $0.1.contains(p) }), let n = m.note(hit.0) {
+            m.selectNote(n.id)
+            let t = proj.time(of: n)
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            menu.addItem(.label("\(Timecode.format(proj.seconds(t)))  ·  \(flagLabel(n, proj))"))
+            menu.addItem(.separator())
+            let sit = NSMenuItem(title: "Situação", action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            sub.autoenablesItems = false
+            for item in SituationMenu.items(proj, current: n, pick: { k, tag in m.setNoteSituation(n.id, kind: k, tag: tag) },
+                                            newTag: { m.newSituation(for: n.id) }) {
+                sub.addItem(item)
+            }
+            sit.submenu = sub
+            menu.addItem(sit)
+            menu.addItem(.action("Editar o texto") { m.selectNote(n.id); m.focusNoteText = n.id })
+            menu.addItem(.action("Agulha B aqui") { m.setCue(seconds: proj.seconds(t)) })
+            menu.addItem(.separator())
+            menu.addItem(.action("Apagar anotação") { m.deleteNote(n.id) })
+            return menu
+        }
+        let (s, snap) = noteSnapped(sec(p.x), free: event.modifierFlags.contains(.option))
+        return newNoteMenu(at: proj.samples(s), model: m,
+                           title: "Nova anotação em \(Timecode.format(s))" + (snap.map { " (\($0))" } ?? ""))
+    }
+
+    private func notesMouseDragged(_ event: NSEvent, at p: NSPoint, model m: AppModel) {
+        guard var d = noteDrag else { return }
+        if !d.began {
+            guard abs(p.x - d.startX) > 3 else { return }
+            m.beginNoteGesture()
+            d.began = true
+            noteDrag = d
+        }
+        let (s, snap) = noteSnapped(sec(p.x - d.grabDX), free: event.modifierFlags.contains(.option))
+        m.moveNoteLive(d.id, to: m.project.samples(s))
+        var label = "Anotação em \(Timecode.format(s))"
+        if let snap { label += " (\(snap))" }
+        noteDragLabel = label + "  ·  ⌥ sem ímã, ⌘Z desfaz"
+        autoscroll(with: event)
+        needsDisplay = true
+        updatePlayhead(force: true)
+    }
+
     // MARK: Cursor e passagem do mouse
 
     override func resetCursorRects() {
         addCursorRect(NSRect(x: headerWidth, y: 0, width: contentWidth, height: rulerHeight), cursor: .crosshair)
-        addCursorRect(NSRect(x: headerWidth, y: tracksBottom, width: contentWidth, height: overviewHeight), cursor: .openHand)
+        addCursorRect(NSRect(x: headerWidth, y: overviewTop, width: contentWidth, height: overviewHeight), cursor: .openHand)
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -844,11 +1226,15 @@ final class TimelineNSView: NSView {
             beginGhost(at: p, cue: false, free: free)
             return
         }
-        if p.y >= tracksBottom {
+        if p.y >= overviewTop {
             guard p.x >= headerWidth else { return }
             overviewDrag = true
             NSCursor.closedHand.set()
             centerView(onOverviewX: p.x)
+            return
+        }
+        if p.y >= notesTop {
+            notesMouseDown(event, at: p, model: m)
             return
         }
         guard p.x >= headerWidth else { return }
@@ -944,6 +1330,10 @@ final class TimelineNSView: NSView {
             centerView(onOverviewX: p.x)
             return
         }
+        if noteDrag != nil {
+            notesMouseDragged(event, at: p, model: m)
+            return
+        }
         if let d = draggingPoint, let c = m.project.clip(d.clip),
            let lane = m.project.tracks.firstIndex(where: { $0.id == c.trackID }) {
             let top = laneTop(lane) + 3 + titleHeight
@@ -970,6 +1360,12 @@ final class TimelineNSView: NSView {
             NSCursor.arrow.set()
         }
         draggingPoint = nil
+        if noteDrag != nil {
+            noteDrag = nil
+            noteDragLabel = nil
+            needsDisplay = true
+            updatePlayhead(force: true)
+        }
     }
 
     override func flagsChanged(with event: NSEvent) {
@@ -997,7 +1393,7 @@ final class TimelineNSView: NSView {
                 needsDisplay = true
             }
         case 51, 117: // Delete
-            model?.deleteSelectedPoint()
+            if model?.selectedNote != nil { model?.deleteSelectedNote() } else { model?.deleteSelectedPoint() }
         case 123, 124: // ← →
             let forward = event.keyCode == 124
             // ⌥/⌘ ← → movem a agulha B (tratados no teclado global do modelo).
@@ -1085,3 +1481,69 @@ final class TimelineNSView: NSView {
         updatePlayhead(force: true)
     }
 }
+
+#if DEBUG
+extension TimelineNSView {
+    /// Teste dos menus do roteiro sem abrir menus na tela: monta o menu do botão direito como o
+    /// AppKit faria e aciona os itens (só na compilação de depuração, com PLAYER_TESTE_MENUS=1).
+    func selfTestNotesMenus() -> [String] {
+        guard let m = model, let win = window else { return ["FALHA: sem modelo ou janela"] }
+        var out: [String] = []
+        func ok(_ c: Bool, _ what: String) { out.append((c ? "ok    " : "FALHA ") + what) }
+        func event(at p: NSPoint) -> NSEvent? {
+            NSEvent.mouseEvent(with: .rightMouseDown, location: convert(p, to: nil), modifierFlags: [], timestamp: 0,
+                               windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+        }
+        func find(_ menu: NSMenu?, _ path: [String]) -> NSMenuItem? {
+            var cur = menu
+            var item: NSMenuItem?
+            for t in path {
+                item = cur?.items.first { $0.title == t }
+                cur = item?.submenu
+            }
+            return item
+        }
+        func fire(_ item: NSMenuItem?) -> Bool {
+            guard let item, let a = item.action, let t = item.target else { return false }
+            return NSApp.sendAction(a, to: t, from: item)
+        }
+        display()
+        guard let first = noteRects.first else { return ["FALHA: nenhuma etiqueta desenhada"] }
+        // 1. Botão direito numa etiqueta: Situação › Música (operação) › Deixa
+        let menu1 = event(at: NSPoint(x: first.1.midX, y: first.1.midY)).flatMap { menu(for: $0) }
+        out.append("menu da etiqueta: " + (menu1?.items.map { $0.isSeparatorItem ? "—" : $0.title }.joined(separator: " | ") ?? "nenhum"))
+        let sit = find(menu1, ["Situação"])?.submenu
+        out.append("submenu Situação: " + (sit?.items.map { $0.isSeparatorItem ? "—" : $0.title }.joined(separator: " | ") ?? "nenhum"))
+        out.append("Música (operação): " + (find(sit, ["Música (operação)"])?.submenu?.items.map { $0.isSeparatorItem ? "—" : $0.title + ($0.state == .on ? " ✓" : "") }.joined(separator: " | ") ?? "nenhum"))
+        ok(fire(find(sit, ["Música (operação)", "Deixa"])), "acionar Deixa")
+        ok(m.note(first.0)?.tag == "deixa" && m.note(first.0)?.kind == .musica, "etiqueta virou Deixa (tipo Música)")
+        // 2. Botão direito no vazio: cria já com a situação
+        display()
+        let count = m.project.noteList.count
+        let y = notesTop + 8
+        var x = bounds.width - 40
+        while x > headerWidth + 20 && noteRects.contains(where: { $0.1.minX - 4 <= x && x <= $0.1.maxX + 4 }) { x -= 30 }
+        let menu2 = event(at: NSPoint(x: x, y: y)).flatMap { menu(for: $0) }
+        out.append("menu no vazio: " + (menu2?.items.map { $0.isSeparatorItem ? "—" : $0.title }.joined(separator: " | ") ?? "nenhum"))
+        ok(fire(find(menu2, ["Cortina", "Fecha a cortina"])), "acionar Fecha a cortina no vazio")
+        let added = m.project.noteList.last
+        ok(m.project.noteList.count == count + 1 && added?.tag == "fecha-cortina" && added?.kind == .cortina, "anotação nova com a situação")
+        ok(m.focusNoteText == nil, "com situação, o teclado fica com a timeline")
+        // 3. Situação do espetáculo, se houver
+        if let custom = m.project.noteTagList.first {
+            ok(fire(find(menu2, [custom.name])), "acionar a situação do espetáculo “\(custom.name)”")
+            ok(m.project.noteList.last?.tag == custom.id, "anotação nova com a situação do espetáculo")
+        }
+        // 4. Livre: cursor no texto
+        ok(fire(find(menu2, ["Livre (sem situação)"])), "acionar Livre")
+        ok(m.project.noteList.last?.tag == nil && m.focusNoteText != nil, "livre põe o cursor no texto")
+        // 5. Trocar para só o tipo e desfazer
+        ok(fire(find(sit, ["Luz", "Luz (só o tipo, texto livre)"])), "acionar Luz (só o tipo)")
+        ok(m.note(first.0)?.tag == nil && m.note(first.0)?.kind == .luz, "etiqueta ficou só com o tipo Luz")
+        m.undoCommand()
+        ok(m.note(first.0)?.tag == "deixa", "⌘Z volta para Deixa")
+        display()
+        return out
+    }
+}
+#endif
