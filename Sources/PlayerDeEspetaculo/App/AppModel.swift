@@ -63,7 +63,9 @@ final class AppModel: ObservableObject {
     @Published var selectedNote: UUID?
     /// Pedido para o editor da anotação pôr o cursor no texto (anotação recém-criada).
     @Published var focusNoteText: UUID?
-    /// Faixa do roteiro embaixo das trilhas (liga e desliga em Roteiro › Mostrar faixa, ⌥⌘R).
+    /// Projetos abertos ou salvos por último, para Arquivo › Abrir recente (caminhos nas preferências).
+    @Published private(set) var recentProjects: [String] = UserDefaults.standard.stringArray(forKey: AppModel.recentKey) ?? []
+    static let recentKey = "projetos.recentes"
     /// Respeitar as paradas do roteiro (situações que param a música e esperam o operador).
     @Published var holdsEnabled: Bool = UserDefaults.standard.object(forKey: "roteiro.paradas") as? Bool ?? true {
         didSet {
@@ -76,6 +78,7 @@ final class AppModel: ObservableObject {
     @Published var waitingNote: UUID?
     /// Paradas entregues ao motor (tempos), para o "a seguir".
     private(set) var holdTimes: [Int64] = []
+    /// Faixa do roteiro embaixo das trilhas (liga e desliga em Roteiro › Mostrar faixa, ⌥⌘R).
     @Published var showNotesLane: Bool = UserDefaults.standard.object(forKey: "timeline.roteiro") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(showNotesLane, forKey: "timeline.roteiro")
@@ -627,6 +630,7 @@ final class AppModel: ObservableObject {
         waitingNote = nil
         project = p
         fileURL = url
+        if let url { noteRecent(url) }
         dirty = url == nil && !p.clips.isEmpty
         undoStack.removeAll()
         redoStack.removeAll()
@@ -732,12 +736,46 @@ final class AppModel: ObservableObject {
             let saved = try ProjectStore.save(project, to: url)
             project = saved
             dirty = false
+            noteRecent(url)
             say("Projeto salvo (revisão \(saved.revision)).")
             return true
         } catch {
             presentError("Não foi possível salvar.", error)
             return false
         }
+    }
+
+    // MARK: Abrir recente
+
+    private func noteRecent(_ url: URL) {
+        setRecent(RecentProjects.adding(url.path, to: recentProjects))
+    }
+
+    private func setRecent(_ list: [String]) {
+        guard list != recentProjects else { return }
+        recentProjects = list
+        UserDefaults.standard.set(list, forKey: Self.recentKey)
+    }
+
+    func clearRecentProjects() { setRecent([]) }
+
+    /// Arquivo › Abrir recente. Se o arquivo sumiu (movido, renomeado ou disco desconectado),
+    /// avisa e deixa escolher entre tirar da lista ou manter.
+    func openRecent(_ path: String) {
+        let url = URL(fileURLWithPath: path)
+        guard FileManager.default.fileExists(atPath: path) else {
+            let a = NSAlert()
+            a.messageText = "“\(url.deletingPathExtension().lastPathComponent)” não foi encontrado."
+            a.informativeText = "O projeto não está mais em \(url.deletingLastPathComponent().path). Ele pode ter sido movido, renomeado ou apagado, ou o disco pode estar desconectado."
+            a.addButton(withTitle: "Tirar da lista")
+            a.addButton(withTitle: "Manter na lista")
+            if a.runModal() == .alertFirstButtonReturn { setRecent(RecentProjects.removing(path, from: recentProjects)) }
+            return
+        }
+        // O projeto que já está aberto e salvo: nada a fazer (não volta a agulha ao início).
+        if !dirty, let f = fileURL, f.standardizedFileURL == url.standardizedFileURL { return }
+        guard confirmDiscard() else { return }
+        open(url: url)
     }
 
     @discardableResult

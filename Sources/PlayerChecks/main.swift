@@ -534,5 +534,20 @@ for path in args {
     }
 }
 
+// Projetos recentes (Arquivo › Abrir recente)
+do {
+    var r: [String] = []
+    r = RecentProjects.adding("/a/Ensaio.espetaculo", to: r)
+    r = RecentProjects.adding("/b/Show.espetaculo", to: r)
+    r = RecentProjects.adding("/a/./Ensaio.espetaculo", to: r)
+    check(r == ["/a/./Ensaio.espetaculo", "/b/Show.espetaculo"], "recente vai para o topo sem repetir")
+    let many = (0..<14).reduce([String]()) { RecentProjects.adding("/p/\($1).espetaculo", to: $0) }
+    check(many.count == RecentProjects.limit && many.first == "/p/13.espetaculo", "lista de recentes limitada a \(RecentProjects.limit)")
+    check(RecentProjects.removing("/b/Show.espetaculo", from: r) == ["/a/./Ensaio.espetaculo"], "tirar da lista")
+    let t = RecentProjects.titles(["/x/2025/audio/Ensaio.espetaculo", "/x/2026/audio/Ensaio.espetaculo", "/y/Show.espetaculo"])
+    check(t == ["Ensaio — 2025/audio", "Ensaio — 2026/audio", "Show"], "nomes iguais ganham a pasta que os distingue: \(t)")
+    check(RecentProjects.titles(["/m/A/Show.espetaculo", "/n/B/Show.espetaculo"]) == ["Show — A", "Show — B"], "pasta de cima basta")
+}
+
 print("\n\(passes) verificação(ões) ok, \(failures) falha(s).")
 exit(failures == 0 ? 0 : 1)

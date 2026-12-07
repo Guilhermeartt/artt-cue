@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import PlayerCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: AppModel?
@@ -27,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let model = self.model else { self.openPendingSoon(); return }
             let urls = self.pendingURLs
             self.pendingURLs.removeAll()
-            MainActor.assumeIsolated { if let u = urls.last { model.open(url: u) } }
+            MainActor.assumeIsolated { if let u = urls.last, model.confirmDiscard() { model.open(url: u) } }
             #if DEBUG
             if !urls.isEmpty, ProcessInfo.processInfo.environment["PLAYER_TESTE_MENUS"] != nil {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
@@ -69,6 +70,18 @@ struct PlayerApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Novo projeto") { model.newProject() }.keyboardShortcut("n")
                 Button("Abrir projeto…") { model.openProject() }.keyboardShortcut("o")
+                // As ações rodam depois que o menu fecha: mudada dentro da própria ação, a lista
+                // não se refazia (ao limpar, o menu seguia mostrando os itens).
+                // Vazio, fica só "Limpar menu" apagado, como no macOS.
+                Menu("Abrir recente") {
+                    let titles = RecentProjects.titles(model.recentProjects)
+                    ForEach(Array(model.recentProjects.enumerated()), id: \.element) { i, path in
+                        Button(titles[i]) { Task { @MainActor in model.openRecent(path) } }
+                    }
+                    Divider()
+                    Button("Limpar menu") { Task { @MainActor in model.clearRecentProjects() } }
+                        .disabled(model.recentProjects.isEmpty)
+                }
                 Divider()
                 Button("Importar sessão do Audition…") { model.importSession() }.keyboardShortcut("i")
                 Button("Atualizar do Audition…") { model.updateFromAudition() }.keyboardShortcut("u", modifiers: [.command, .shift])
