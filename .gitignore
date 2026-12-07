@@ -1,0 +1,19 @@
+# Compilação
+.build/
+dist/
+.swiftpm/
+*.xcodeproj/
+xcuserdata/
+DerivedData/
+
+# macOS
+.DS_Store
+._*
+
+# Projetos e áudio de teste (gerados localmente)
+*.espetaculo
+*.wav
+*.aif
+*.aiff
+*.mp3
+*.sesx

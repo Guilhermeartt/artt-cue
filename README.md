@@ -1,0 +1,115 @@
+<p align="center"><img src="Resources/icone-1024.png" width="160" alt="Ícone do ARTT Cue"></p>
+
+<h1 align="center">ARTT Cue</h1>
+
+<p align="center">Player nativo para macOS que toca as músicas de um espetáculo numa timeline, com troca de pista estilo mesa de DJ.</p>
+
+<p align="center"><a href="#english">English summary below</a></p>
+
+![ARTT Cue com a sessão de demonstração](docs/screenshot.png)
+
+## Por que existe
+
+Quem opera o som de um espetáculo (balé, teatro, apresentação de escola) costuma montar tudo na timeline de um editor de áudio, como o Adobe Audition, e operar o show dali mesmo. O editor não foi feito para isso: um clique errado na timeline muda a música no meio da cena.
+
+O ARTT Cue separa as coisas. **A barra de espaço toca e pausa, só a régua de cima move a reprodução, e o resto da tela é livre para olhar, rolar e preparar a próxima entrada sem risco.**
+
+O nome vem de *cue*, a deixa do teatro: o sinal combinado para a próxima música entrar.
+
+## O que faz
+
+- **Timeline com ondas**, músicas coloridas e nomeadas, em sequência ou em trilhas empilhadas.
+- **Transições entre músicas:** corte seco, crossfade (potência constante e outras curvas) e pausa temporizada.
+- **Volume no tempo:** pontos de volume por clipe, ganho base e fades de entrada e saída.
+- **Agulha A e agulha B:** a régua move a reprodução (A); clicar nas faixas, ou ⌥→ / ⌥←, prepara a agulha B na próxima música sem mexer no som. O botão **Tocar B** corta a música atual na hora (rampa de 5 ms, sem estalo) e toca só a música de B.
+- **Navegação que nunca mexe no som:** rolar, dar zoom, vista geral e "Acompanhar" (a vista segue a agulha, ligado ou desligado só por você).
+- **Importa sessões multitrack do Audition (`.sesx`)** e atualiza o projeto quando a sessão é editada de novo, com relatório do que foi transformado ou não é suportado. Veja a [matriz de compatibilidade](docs/SESX-compatibilidade.md).
+- **Escolha da saída de áudio** (interface, fone, HDMI), com aviso se ela desconectar.
+- **Leve:** áudio em `AVAudioEngine` com mixer próprio em tempo real; relógio e medidores em camadas do Core Animation. Tocando, o app usa cerca de 3–8% de CPU num Mac com Apple Silicon.
+
+A interface está em português do Brasil.
+
+## Requisitos
+
+- macOS 15 ou mais recente.
+- Toolchain do Swift 6 (as **Command Line Tools** bastam; o Xcode é opcional).
+
+## Compilar e abrir
+
+```bash
+git clone https://github.com/<usuario>/artt-cue.git
+cd artt-cue
+./build_app.sh                 # gera dist/ARTT Cue.app (assinatura ad hoc)
+open "dist/ARTT Cue.app"
+```
+
+O `Package.swift` também abre direto no Xcode.
+
+Ao abrir uma sessão guardada num disco externo pela primeira vez, o macOS pede permissão para o app ler aquele volume.
+
+## Experimentar com a demonstração
+
+```bash
+swift run -c release PlayerChecks --demo ~/Desktop/demo-cue
+open "dist/ARTT Cue.app" --args ~/Desktop/demo-cue/Demonstração.espetaculo
+```
+
+A demonstração cria quatro músicas sintéticas (Abertura, Valsa, Solo e Final) com corte, crossfade e pausa entre elas.
+
+## Verificações
+
+O toolchain sem Xcode não traz XCTest, então as verificações ficam num executável:
+
+```bash
+swift run -c release PlayerChecks                                # núcleo: tempo, ganho, mixer, SESX, troca de pista
+swift run -c release PlayerChecks --engine <projeto.espetaculo>  # motor real comparado ao mixer de referência
+```
+
+## Atalhos principais
+
+| Tecla | Ação |
+| --- | --- |
+| Espaço | Tocar / pausar |
+| Clique na régua | Move a reprodução (agulha A), ao soltar; ⌥ desliga o ímã |
+| Clique nas faixas | Prepara a agulha B (não mexe no som) |
+| ⌥→ / ⌥← (ou ⌘) | Agulha B na próxima / anterior música |
+| Botão **Tocar B** | Troca para a música da agulha B (só pela tela, de propósito) |
+| Esc | Limpa a agulha B ou a seleção |
+| ← → ↑ ↓, roda, pinça | Navegam a vista, nunca a reprodução |
+| ⌘L | Leva a vista até a agulha |
+| ⌘I / ⇧⌘U | Importar / atualizar do Audition |
+| ⌘/ | Lista completa de atalhos |
+
+## Estrutura
+
+| Caminho | Conteúdo |
+| --- | --- |
+| `Sources/PlayerCore/` | Núcleo sem interface: modelo, tempo, ganho, sequência, mixer, motor de áudio, importação e atualização SESX, armazenamento |
+| `Sources/PlayerDeEspetaculo/` | App macOS: SwiftUI, timeline em AppKit, saídas de áudio |
+| `Sources/PlayerChecks/` | Verificações automáticas e gerador da demonstração |
+| `tools/icone.swift` | Desenha o ícone (`swift tools/icone.swift Resources/icone-1024.png`) |
+| `build_app.sh` | Monta o `.app` sem Xcode |
+
+## Estado
+
+Versão 0.2, em uso de ensaio. Ainda não suporta pan, automação de volume de trilha, time stretch, efeitos e mídia com mais de dois canais. Na importação, esses itens são avisados e ignorados.
+
+Sugestões e correções são bem-vindas: abra uma *issue* ou um *pull request*.
+
+## Licença
+
+[MIT](LICENSE).
+
+---
+
+<a id="english"></a>
+## English summary
+
+**ARTT Cue** is a native macOS player for running the music of a live show (ballet, theatre, school recitals) from a timeline. The space bar plays and pauses, and only the top ruler moves the playhead. Everything else is free for scrolling, zooming and preparing the next cue without touching the sound.
+
+- Waveform timeline with coloured, named songs; cuts, crossfades and timed pauses; per-clip volume points and fades.
+- **DJ-style A/B needles:** park needle B on the next song (click the tracks or press ⌥→), then hit **Tocar B** ("Play B") to cut to it instantly. Only B's song is heard.
+- Imports and re-syncs **Adobe Audition multitrack sessions (`.sesx`)**, with a compatibility report.
+- Lightweight: `AVAudioEngine` with a custom real-time mixer; about 3–8% CPU while playing on Apple Silicon.
+
+Build with `./build_app.sh` (Swift 6 Command Line Tools are enough; Xcode optional) on macOS 15+. The UI is in Brazilian Portuguese. Licensed under MIT.

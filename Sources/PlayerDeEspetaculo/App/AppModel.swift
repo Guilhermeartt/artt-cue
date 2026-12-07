@@ -1,0 +1,1028 @@
+import Foundation
+import AppKit
+import AVFoundation
+import UniformTypeIdentifiers
+import PlayerCore
+
+enum TransportStatus: Equatable {
+    case empty, preparing, ready, playing, paused, finished
+    case failed(String)
+    case outputLost(String)
+
+    var label: String {
+        switch self {
+        case .empty: return "Vazio"
+        case .preparing: return "Preparando"
+        case .ready: return "Pronto"
+        case .playing: return "Tocando"
+        case .paused: return "Pausado"
+        case .finished: return "Fim"
+        case .failed: return "Falha"
+        case .outputLost: return "Saída perdida"
+        }
+    }
+}
+
+/// Valores que mudam a cada quadro, separados para não redesenhar a interface inteira.
+final class TransportClock: ObservableObject {
+    // Valores de quadro a quadro: sem @Published, chegam às camadas vivas (LiveReadouts) por publishLive().
+    var position: Int64 = 0
+    var remaining = ""
+    var next = ""
+    var peakL: Float = 0
+    var peakR: Float = 0
+    // Mudam raramente: SwiftUI.
+    @Published var nowPlaying = "—"
+    @Published var clipped = false
+    @Published var bufferMemory = 0
+
+    private let observers = NSHashTable<AnyObject>.weakObjects()
+    func addObserver(_ o: LiveClockObserver) { observers.add(o) }
+    func publishLive() {
+        for o in observers.allObjects { (o as? LiveClockObserver)?.clockChanged(self) }
+    }
+}
+
+func probeMedia(_ url: URL) -> MediaInfo? {
+    guard let f = try? AVAudioFile(forReading: url) else { return nil }
+    return MediaInfo(sampleRate: f.fileFormat.sampleRate, channels: Int(f.fileFormat.channelCount), frames: f.length)
+}
+
+@MainActor
+final class AppModel: ObservableObject {
+    @Published private(set) var project: Project
+    @Published private(set) var fileURL: URL?
+    @Published private(set) var dirty = false
+    @Published var selectedClips: Set<UUID> = []
+    @Published var selectedLink: UUID?
+    @Published var selectedPoint: UUID?
+    @Published var volumeMode = false
+    @Published var follow = true
+    @Published private(set) var transport: TransportStatus = .empty
+    @Published var message: String?
+    @Published private(set) var mediaIssues: [MediaCheck.Issue] = []
+    @Published private(set) var outputs: [OutputDevice] = []
+    @Published private(set) var outputID: AudioDeviceID?
+    @Published var showReport = false
+    @Published var showMediaSheet = false
+    @Published var showShortcuts = false
+    @Published var updatePlan: SessionUpdatePlan?
+    /// Agulha B (pista B, estilo mesa de DJ): ponto preparado que não mexe no som até "Tocar B".
+    /// Estado da sessão de trabalho: não entra no arquivo nem no desfazer.
+    @Published private(set) var cue: Int64?
+    @Published private(set) var canUndo = false
+    @Published private(set) var canRedo = false
+
+    let clock = TransportClock()
+    let engine = PlaybackEngine()
+    let waveforms = WaveformStore()
+    let devices = AudioDevices()
+    weak var timeline: TimelineNSView?
+
+    private var undoStack: [Project] = []
+    private var redoStack: [Project] = []
+    private var timer: Timer?
+    private var keyMonitor: Any?
+    private var messageTask: DispatchWorkItem?
+    private var lastActive: [UUID] = []
+    /// Clipes mudos pela última troca de pista (para o "tocando agora" não citar a música cortada).
+    private var silencedNow: Set<UUID> = []
+    /// Inícios das músicas (ou clipes) em ordem, para "a seguir" no transporte.
+    private var upcoming: [(start: Int64, name: String, songID: UUID?)] = []
+
+    init() {
+        project = Project(name: "Sem título", sampleRate: 48_000, mode: .sequence)
+        waveforms.updated = { [weak self] in self?.timeline?.needsDisplay = true }
+        devices.changed = { [weak self] in self?.refreshOutputs() }
+        engine.configurationChanged = { [weak self] in self?.handleEngineConfigurationChange() }
+        refreshOutputs()
+        engine.install(project: project)
+        startEngine()
+        installKeyMonitor()
+        let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    // MARK: Estado
+
+    var isPlaying: Bool { engine.isPlayRequested }
+
+    var selectedClip: Clip? {
+        guard selectedClips.count == 1, let id = selectedClips.first else { return nil }
+        return project.clip(id)
+    }
+
+    var canPlay: Bool { !project.clips.isEmpty && mediaIssues.isEmpty }
+
+    func say(_ text: String, seconds: Double = 5) {
+        message = text
+        messageTask?.cancel()
+        let task = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { if self?.message == text { self?.message = nil } }
+        }
+        messageTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: task)
+    }
+
+    // MARK: Transporte
+
+    private func startEngine() {
+        do {
+            try engine.start()
+        } catch {
+            transport = .outputLost("Não foi possível iniciar a saída de áudio: \(error.localizedDescription)")
+        }
+    }
+
+    func togglePlay() {
+        if isPlaying { pause() } else { play() }
+    }
+
+    func play() {
+        guard !project.clips.isEmpty else { say("Adicione músicas ou importe uma sessão."); return }
+        guard mediaIssues.isEmpty else {
+            say("Há mídias pendentes. Resolva em Projeto › Mídias antes de tocar.")
+            showMediaSheet = true
+            return
+        }
+        if transport == .finished {
+            say("Fim do espetáculo. Escolha um novo ponto na régua para continuar.")
+            return
+        }
+        if !engine.isRunning {
+            startEngine()
+            guard engine.isRunning else { return }
+        }
+        engine.play()
+        transport = .playing
+    }
+
+    func pause() {
+        engine.pause()
+        if transport == .playing { transport = .paused }
+    }
+
+    /// Salto deliberado (régua). Preserva o estado tocando/pausado.
+    func seek(toSeconds s: Double, silencing clipIDs: Set<UUID> = []) {
+        let t = project.samples(max(0, s))
+        engine.seek(to: t, silencing: clipIDs)
+        silencedNow = clipIDs
+        lastActive = []
+        clock.position = min(t, project.duration)
+        clock.publishLive()
+        if transport == .finished { transport = .paused }
+        timeline?.updatePlayhead(force: true)
+    }
+
+    // MARK: Agulha B
+
+    /// Nome da música (ou clipe) onde a agulha B está.
+    var cueName: String {
+        guard let c = cue else { return "" }
+        return upcoming.last(where: { $0.start <= c + 1 })?.name ?? "início"
+    }
+
+    func setCue(seconds s: Double) {
+        guard !project.clips.isEmpty else { return }
+        cue = min(project.samples(max(0, s)), project.duration)
+        if !isPlaying || !follow { timeline?.reveal(seconds: project.seconds(cue!)) }
+        timeline?.updatePlayhead(force: true)
+    }
+
+    func clearCue() {
+        guard cue != nil else { return }
+        cue = nil
+        timeline?.updatePlayhead(force: true)
+    }
+
+    /// ⌥/⌘ ← →: leva a agulha B ao início da música anterior/seguinte.
+    /// Sem agulha B, parte da agulha que está tocando (→ prepara a próxima música).
+    func moveCue(forward: Bool) {
+        guard !project.clips.isEmpty else { NSSound.beep(); return }
+        let ref = cue ?? clock.position
+        let starts = upcoming.map(\.start)
+        let target = forward ? starts.first { $0 > ref } : starts.last { $0 < ref }
+        guard let t = target else { NSSound.beep(); return }
+        setCue(seconds: project.seconds(t))
+    }
+
+    /// Só a música de B soa: clipes de outras músicas que começaram antes de B ficam mudos
+    /// (a cauda e o crossfade da anterior não tocam). Sem músicas (sessão importada), nada é silenciado.
+    func clipsSilencedByCue(at c: Int64) -> Set<UUID> {
+        guard !project.songs.isEmpty else { return [] }
+        let spans: [(song: Song, start: Int64, end: Int64)] = project.songs.compactMap { s in
+            let cs = s.clipIDs.compactMap { project.clip($0) }
+            guard let a = cs.map(\.start).min(), let b = cs.map(\.end).max() else { return nil }
+            return (s, a, b)
+        }
+        let target = spans.filter { $0.start <= c && c < $0.end }.max { $0.start < $1.start }?.song
+        let keep = Set(target?.clipIDs ?? [])
+        return Set(project.clips.filter { $0.start < c && !keep.contains($0.id) }.map(\.id))
+    }
+
+    /// Troca de pista: corta a música atual na hora (rampa técnica de 5 ms) e toca a partir da agulha B.
+    func playCue() {
+        guard let c = cue else {
+            NSSound.beep()
+            say("Prepare a agulha B: clique nas faixas ou ⌥→ (próxima música).")
+            return
+        }
+        let name = cueName
+        seek(toSeconds: project.seconds(c), silencing: clipsSilencedByCue(at: c))
+        cue = nil
+        if !isPlaying { play() }
+        // "Acompanhar" é global: ligado, a vista segue a agulha como sempre; desligado, a vista fica onde está.
+        if follow { timeline?.revealPlayhead(center: false) }
+        say("Pista B: tocando \(name) de \(Timecode.format(project.seconds(c), centis: false)).", seconds: 3)
+    }
+
+    /// Devolve o foco à timeline (o espaço volta a tocar/pausar depois de editar um campo).
+    func focusTimeline() {
+        if let t = timeline { t.window?.makeFirstResponder(t) }
+    }
+
+    /// Desfazer do menu: num campo de texto desfaz o texto; fora dele, o projeto.
+    func undoCommand() {
+        if NSApp.keyWindow?.firstResponder is NSText {
+            NSApp.sendAction(Selector(("undo:")), to: nil, from: nil)
+        } else if canUndo { undo() } else { NSSound.beep() }
+    }
+
+    func redoCommand() {
+        if NSApp.keyWindow?.firstResponder is NSText {
+            NSApp.sendAction(Selector(("redo:")), to: nil, from: nil)
+        } else if canRedo { redo() } else { NSSound.beep() }
+    }
+
+    func promptRenameSong(_ id: UUID) {
+        guard let s = project.song(id) else { return }
+        let a = NSAlert()
+        a.messageText = "Renomear música"
+        let field = NSTextField(string: s.name)
+        field.frame = NSRect(x: 0, y: 0, width: 280, height: 24)
+        a.accessoryView = field
+        a.addButton(withTitle: "Renomear")
+        a.addButton(withTitle: "Cancelar")
+        a.window.initialFirstResponder = field
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        let name = field.stringValue.trimmingCharacters(in: .whitespaces)
+        if !name.isEmpty && name != s.name { renameSong(id, name) }
+    }
+
+    /// Leva a vista até a agulha. Não mexe em "Acompanhar": só o usuário liga e desliga (vale para tudo).
+    func showPlayback() {
+        timeline?.revealPlayhead(center: true)
+    }
+
+    private func tick() {
+        let pos = engine.position
+        if clock.position != pos { clock.position = pos }
+        if engine.shared.finished.load(ordering: .relaxed) && transport == .playing {
+            transport = .finished
+        } else if transport == .playing && !isPlaying {
+            transport = .paused
+        }
+        // Medidor
+        let (l, r, c) = engine.takePeaks()
+        var nl = max(l, clock.peakL * 0.85), nr = max(r, clock.peakR * 0.85)
+        if nl < 0.0005 { nl = 0 }
+        if nr < 0.0005 { nr = 0 }
+        clock.peakL = nl
+        clock.peakR = nr
+        if clock.clipped != c { clock.clipped = c }
+        updateNowPlaying(pos)
+        let n = nextText(pos)
+        clock.next = n
+        clock.publishLive()
+        timeline?.updatePlayhead()
+        engine.releaseRetired()
+    }
+
+    private func updateNowPlaying(_ pos: Int64) {
+        guard let plan = engine.currentGraph?.plan else { return }
+        let active = plan.active(at: pos).map { plan.entries[$0].clipID }.filter { !silencedNow.contains($0) }
+        if active == lastActive, !active.isEmpty || clock.nowPlaying == "—" {
+            if let last = active.last {
+                clock.remaining = remainingText(clipID: last, pos: pos)
+            }
+            return
+        }
+        lastActive = active
+        var names: [String] = []
+        for id in active {
+            let n = project.song(containing: id)?.name ?? project.clip(id)?.name ?? "?"
+            if !names.contains(n) { names.append(n) }
+        }
+        let np = names.isEmpty ? "—" : names.joined(separator: "  →  ")
+        if clock.nowPlaying != np { clock.nowPlaying = np }
+        clock.remaining = active.last.map { remainingText(clipID: $0, pos: pos) } ?? ""
+    }
+
+    private func rebuildUpcoming() {
+        if !project.songs.isEmpty {
+            upcoming = project.songs.compactMap { s in
+                s.clipIDs.compactMap { project.clip($0)?.start }.min().map { (start: $0, name: s.name, songID: Optional(s.id)) }
+            }.sorted { $0.start < $1.start }
+        } else {
+            var seen = Set<Int64>()
+            upcoming = project.clips.sorted { $0.start < $1.start }
+                .filter { seen.insert($0.start).inserted }
+                .map { (start: $0.start, name: $0.name, songID: nil) }
+        }
+    }
+
+    /// "a seguir: Nome · em 00:12 · crossfade 3,0 s"
+    private func nextText(_ pos: Int64) -> String {
+        guard let i = upcoming.firstIndex(where: { $0.start > pos }) else {
+            return project.clips.isEmpty ? "" : "a seguir: fim em \(Timecode.format(project.seconds(max(0, project.duration - pos)), centis: false))"
+        }
+        let n = upcoming[i]
+        var s = "a seguir: \(n.name) · em \(Timecode.format(project.seconds(n.start - pos), centis: false))"
+        if project.mode == .sequence, i > 0, let prev = upcoming[i - 1].songID {
+            let l = project.link(from: prev) ?? Link(fromSongID: prev)
+            switch l.kind {
+            case .cut: s += " · corte"
+            case .crossfade: s += String(format: " · crossfade %.1f s", l.duration)
+            case .pause: s += String(format: " · após pausa %.1f s", l.duration)
+            }
+        }
+        return s
+    }
+
+    private func remainingText(clipID: UUID, pos: Int64) -> String {
+        let ids = project.song(containing: clipID)?.clipIDs ?? [clipID]
+        let end = ids.compactMap { project.clip($0)?.end }.max() ?? pos
+        return Timecode.format(project.seconds(max(0, end - pos)))
+    }
+
+    // MARK: Saída de áudio
+
+    func refreshOutputs() {
+        outputs = AudioDevices.outputs()
+        outputID = engine.currentOutputDevice()
+        if let id = outputID, !outputs.contains(where: { $0.id == id }) {
+            outputLost("A saída selecionada foi desconectada.")
+        }
+    }
+
+    func selectOutput(_ id: AudioDeviceID) {
+        let wasPlaying = isPlaying
+        if wasPlaying { pause() }
+        if engine.setOutputDevice(id) {
+            outputID = id
+            startEngine()
+            if case .outputLost = transport { transport = project.clips.isEmpty ? .empty : .paused }
+            say("Saída: \(outputs.first { $0.id == id }?.name ?? "?"). Tocar retoma em \(Timecode.format(project.seconds(engine.position))).")
+        } else {
+            say("Não foi possível usar essa saída.")
+        }
+    }
+
+    private func outputLost(_ why: String) {
+        let wasPlaying = isPlaying
+        engine.pause()
+        transport = .outputLost(why)
+        if wasPlaying {
+            say("\(why) Reprodução interrompida em \(Timecode.format(project.seconds(engine.position))). Escolha uma saída e toque para retomar.", seconds: 30)
+        }
+    }
+
+    private func handleEngineConfigurationChange() {
+        // O sistema para o motor quando a saída muda ou some.
+        if !engine.isRunning {
+            outputLost("A saída de áudio mudou ou foi desconectada.")
+            refreshOutputs()
+        }
+    }
+
+    // MARK: Teclado
+
+    private func installKeyMonitor() {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            guard let self else { return event }
+            // O monitor local roda na thread principal; a caixa só atravessa o isolamento.
+            let box = EventBox(event: event)
+            return MainActor.assumeIsolated { EventBox(event: self.handleKey(box.event!)) }.event
+        }
+    }
+
+    private struct EventBox: @unchecked Sendable { let event: NSEvent? }
+
+    private func handleKey(_ event: NSEvent) -> NSEvent? {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let key = event.keyCode
+        // Teclas do transporte: espaço, ⌥/⌘ ← → (agulha B), Esc (limpar B).
+        // "Tocar B" não tem tecla, a pedido do usuário: só o botão da tela.
+        let handled: Bool
+        switch key {
+        case 49: handled = mods.isEmpty || mods == .shift
+        case 123, 124: handled = mods == .option || mods == .command
+        case 53: handled = mods.isEmpty && cue != nil
+        default: handled = false
+        }
+        guard handled else { return event }
+        // Diálogo modal, folha ou campo de texto com foco: as teclas são deles.
+        if NSApp.modalWindow != nil { return event }
+        guard let w = event.window ?? NSApp.keyWindow, w === timeline?.window, w.attachedSheet == nil else { return event }
+        if w.firstResponder is NSText { return event }
+        switch key {
+        case 49:
+            if event.isARepeat { return nil } // segurar o espaço não repete a alternância
+            togglePlay()
+        case 123, 124:
+            moveCue(forward: key == 124)
+        case 53:
+            // Esc: primeiro cancela gesto ou seleção (timeline); sem eles, limpa a agulha B.
+            if timeline?.isRulerDragging == true || !selectedClips.isEmpty || selectedLink != nil { return event }
+            clearCue()
+        default:
+            return event
+        }
+        return nil
+    }
+
+    // MARK: Edição com desfazer
+
+    /// Aplica uma alteração. Alterações estruturais e de volume exigem a reprodução pausada.
+    func edit(requiresPause: Bool = true, _ body: (inout Project) -> Void) {
+        if requiresPause && isPlaying {
+            say("Pause a reprodução para alterar a sequência, as transições ou o volume.")
+            NSSound.beep()
+            return
+        }
+        pushUndo()
+        var p = project
+        body(&p)
+        if p.mode == .sequence { p.applySequenceLayout() }
+        commit(p)
+    }
+
+    /// Início de um gesto contínuo (arrastar ponto): um único passo de desfazer.
+    func beginGesture() -> Bool {
+        if isPlaying {
+            say("Pause a reprodução para editar o volume.")
+            NSSound.beep()
+            return false
+        }
+        pushUndo()
+        return true
+    }
+
+    func editLive(_ body: (inout Project) -> Void) {
+        var p = project
+        body(&p)
+        commit(p)
+    }
+
+    private func pushUndo() {
+        undoStack.append(project)
+        if undoStack.count > 200 { undoStack.removeFirst() }
+        redoStack.removeAll()
+        canUndo = true
+        canRedo = false
+    }
+
+    private func commit(_ p: Project) {
+        project = p
+        dirty = true
+        projectChanged()
+    }
+
+    func undo() {
+        guard !isPlaying else { say("Pause para desfazer."); return }
+        guard let prev = undoStack.popLast() else { return }
+        redoStack.append(project)
+        commit(prev)
+        canUndo = !undoStack.isEmpty
+        canRedo = true
+    }
+
+    func redo() {
+        guard !isPlaying else { say("Pause para refazer."); return }
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(project)
+        commit(next)
+        canUndo = true
+        canRedo = !redoStack.isEmpty
+    }
+
+    private func projectChanged() {
+        engine.install(project: project)
+        silencedNow = [] // plano novo: a máscara da troca anterior deixa de valer no motor
+        for m in project.media where m.frames > 0 { waveforms.request(path: m.path) }
+        selectedClips = selectedClips.filter { project.clip($0) != nil }
+        if let l = selectedLink, project.song(l) == nil { selectedLink = nil }
+        lastActive = []
+        rebuildUpcoming()
+        if let c = cue, c > project.duration { cue = nil }
+        timeline?.projectDidChange()
+    }
+
+    private func setProject(_ p: Project, url: URL?) {
+        pause()
+        project = p
+        fileURL = url
+        dirty = url == nil && !p.clips.isEmpty
+        undoStack.removeAll()
+        redoStack.removeAll()
+        canUndo = false
+        canRedo = false
+        selectedClips = []
+        selectedLink = nil
+        selectedPoint = nil
+        engine.seek(to: 0)
+        clock.position = 0
+        clock.publishLive()
+        cue = nil
+        projectChanged()
+        verifyMedia()
+        timeline?.zoomToFit()
+    }
+
+    func verifyMedia() {
+        let p = project
+        transport = p.clips.isEmpty ? .empty : .preparing
+        DispatchQueue.global(qos: .userInitiated).async {
+            let issues = MediaCheck.verify(p, probe: probeMedia)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self.mediaIssues = issues
+                    if case .outputLost = self.transport { return }
+                    self.transport = p.clips.isEmpty ? .empty : (issues.isEmpty ? .ready : .failed("\(issues.count) mídia(s) pendente(s)"))
+                    if !issues.isEmpty { self.showMediaSheet = true }
+                }
+            }
+        }
+    }
+
+    // MARK: Arquivo
+
+    func newProject() {
+        guard confirmDiscard() else { return }
+        setProject(Project(name: "Sem título", sampleRate: 48_000, mode: .sequence), url: nil)
+    }
+
+    func confirmDiscard() -> Bool {
+        guard dirty else { return true }
+        let a = NSAlert()
+        a.messageText = "Há alterações não salvas em “\(project.name)”."
+        a.informativeText = "Deseja salvar antes de continuar?"
+        a.addButton(withTitle: "Salvar")
+        a.addButton(withTitle: "Cancelar")
+        a.addButton(withTitle: "Descartar")
+        switch a.runModal() {
+        case .alertFirstButtonReturn: return save()
+        case .alertThirdButtonReturn: return true
+        default: return false
+        }
+    }
+
+    func openProject() {
+        guard confirmDiscard() else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: ProjectStore.fileExtension) ?? .json]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let p = try ProjectStore.load(url)
+            setProject(p, url: url)
+            dirty = false
+        } catch {
+            presentError("Não foi possível abrir o projeto.", error)
+        }
+    }
+
+    /// Abre um projeto (.espetaculo) ou importa uma sessão (.sesx) por caminho
+    /// (linha de comando, duplo clique no Finder).
+    func open(url: URL) {
+        switch url.pathExtension.lowercased() {
+        case "sesx":
+            transport = .preparing
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = Result { try SESXImporter.importSession(url: url, probe: probeMedia) }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        switch result {
+                        case .success(let p): self.setProject(p, url: nil); self.showReport = true
+                        case .failure(let e): self.presentError("Não foi possível importar a sessão.", e)
+                        }
+                    }
+                }
+            }
+        default:
+            do {
+                setProject(try ProjectStore.load(url), url: url)
+                dirty = false
+            } catch {
+                presentError("Não foi possível abrir o projeto.", error)
+            }
+        }
+    }
+
+    @discardableResult
+    func save() -> Bool {
+        guard let url = fileURL else { return saveAs() }
+        do {
+            let saved = try ProjectStore.save(project, to: url)
+            project = saved
+            dirty = false
+            say("Projeto salvo (revisão \(saved.revision)).")
+            return true
+        } catch {
+            presentError("Não foi possível salvar.", error)
+            return false
+        }
+    }
+
+    @discardableResult
+    func saveAs() -> Bool {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: ProjectStore.fileExtension) ?? .json]
+        panel.nameFieldStringValue = "\(project.name).\(ProjectStore.fileExtension)"
+        guard panel.runModal() == .OK, let url = panel.url else { return false }
+        fileURL = url
+        project.name = url.deletingPathExtension().lastPathComponent
+        return save()
+    }
+
+    func presentError(_ title: String, _ error: Error) {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = error.localizedDescription
+        a.runModal()
+    }
+
+    // MARK: Importação e atualização do Audition
+
+    func importSession() {
+        guard confirmDiscard() else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "sesx") ?? .xml]
+        panel.message = "Escolha a sessão multitrack do Audition (.sesx)"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        transport = .preparing
+        say("Lendo a sessão e conferindo as mídias…")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try SESXImporter.importSession(url: url, probe: probeMedia) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    switch result {
+                    case .success(let p):
+                        self.setProject(p, url: nil)
+                        self.showReport = true
+                    case .failure(let e):
+                        self.transport = self.project.clips.isEmpty ? .empty : .paused
+                        self.presentError("Não foi possível importar a sessão.", e)
+                    }
+                }
+            }
+        }
+    }
+
+    func updateFromAudition() {
+        guard let origin = project.origin else {
+            say("Este projeto não veio de uma sessão do Audition.")
+            return
+        }
+        guard !isPlaying else {
+            say("Pause a reprodução para atualizar do Audition.")
+            return
+        }
+        let url = URL(fileURLWithPath: origin.path)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            say("Sessão não encontrada em \(origin.path).")
+            return
+        }
+        say("Lendo a sessão salva no Audition…")
+        let current = project
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { () -> SessionUpdatePlan in
+                let imported = try SESXImporter.importSession(url: url, probe: probeMedia)
+                return SessionUpdater.prepare(current: current, imported: imported)
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    switch result {
+                    case .success(let plan): self.updatePlan = plan
+                    case .failure(let e): self.presentError("Não foi possível ler a sessão.", e)
+                    }
+                }
+            }
+        }
+    }
+
+    func applyUpdate(_ plan: SessionUpdatePlan) {
+        guard !isPlaying else { say("Pause a reprodução para aplicar a atualização."); return }
+        let pos = engine.position
+        pushUndo()
+        commit(plan.newProject)
+        engine.seek(to: min(pos, project.duration))
+        updatePlan = nil
+        verifyMedia()
+        if fileURL != nil {
+            save()
+        } else {
+            say("Atualização aplicada. Salve o projeto para guardar a nova revisão.")
+        }
+    }
+
+    // MARK: Sequência simples
+
+    func addAudioFiles() {
+        guard project.mode == .sequence else {
+            say("Em sessões importadas, acrescente músicas no Audition e use “Atualizar do Audition”.")
+            return
+        }
+        guard !isPlaying else { say("Pause para acrescentar músicas."); return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio]
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        let urls = panel.urls
+        DispatchQueue.global(qos: .userInitiated).async {
+            let infos = urls.map { ($0, probeMedia($0)) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self.addProbed(infos) }
+            }
+        }
+    }
+
+    private func addProbed(_ infos: [(URL, MediaInfo?)]) {
+        var bad: [String] = []
+        edit { p in
+            while p.tracks.count < 2 { p.tracks.append(Track(name: p.tracks.isEmpty ? "A" : "B")) }
+            for (url, info) in infos {
+                guard let info, info.frames > 0 else { bad.append(url.lastPathComponent); continue }
+                let attrs = MediaLocator.fileAttributes(url)
+                let m = Media(path: url.path, sampleRate: info.sampleRate, channels: info.channels, frames: info.frames,
+                              fileSize: attrs.size, modified: attrs.modified)
+                p.media.append(m)
+                let length = Int64((Double(info.frames) * p.sampleRate / info.sampleRate).rounded(.down))
+                let color = ClipColor.cycling(p.songs.count)
+                let name = url.deletingPathExtension().lastPathComponent
+                let c = Clip(name: name, trackID: p.tracks[0].id, mediaID: m.id, start: 0, length: length, sourceIn: 0, color: color)
+                p.clips.append(c)
+                p.songs.append(Song(name: name, color: color, clipIDs: [c.id]))
+            }
+        }
+        if !bad.isEmpty { say("Não foi possível ler: \(bad.joined(separator: ", ")).") }
+        verifyMedia()
+    }
+
+    func moveSongs(from: IndexSet, to: Int) {
+        edit { $0.songs.move(fromOffsets: from, toOffset: to) }
+    }
+
+    func removeSong(_ id: UUID) {
+        edit { p in
+            guard let s = p.song(id) else { return }
+            if p.mode == .sequence {
+                p.clips.removeAll { s.clipIDs.contains($0.id) }
+                let used = Set(p.clips.map(\.mediaID))
+                p.media.removeAll { !used.contains($0.id) }
+            }
+            p.songs.removeAll { $0.id == id }
+            p.links.removeAll { $0.fromSongID == id }
+        }
+    }
+
+    func applyLink(_ link: Link) {
+        let errors: [Int: String] = {
+            var copy = project
+            if let i = copy.links.firstIndex(where: { $0.fromSongID == link.fromSongID }) { copy.links[i] = link } else { copy.links.append(link) }
+            return copy.computeSequenceLayout().errors
+        }()
+        if let idx = project.songIndex(link.fromSongID), let err = errors[idx] {
+            say(err)
+            NSSound.beep()
+            return
+        }
+        edit { p in
+            if let i = p.links.firstIndex(where: { $0.fromSongID == link.fromSongID }) { p.links[i] = link } else { p.links.append(link) }
+        }
+    }
+
+    // MARK: Músicas em sessão importada (associação explícita)
+
+    func createSongFromSelection() {
+        let ids = project.clips.filter { selectedClips.contains($0.id) }.sorted { $0.start < $1.start }.map(\.id)
+        guard let first = ids.first.flatMap({ project.clip($0) }) else { say("Selecione um ou mais clipes na timeline."); return }
+        if let taken = ids.first(where: { project.song(containing: $0) != nil }) {
+            say("O clipe \(project.clip(taken)?.name ?? "") já pertence a uma música.")
+            return
+        }
+        edit(requiresPause: false) { p in
+            p.songs.append(Song(name: first.name, color: first.color, clipIDs: ids))
+            AppModel.sortSongsByStart(&p)
+        }
+    }
+
+    private static func sortSongsByStart(_ p: inout Project) {
+        let snapshot = p
+        func first(_ s: Song) -> Int64 { s.clipIDs.compactMap { snapshot.clip($0)?.start }.min() ?? 0 }
+        p.songs.sort { first($0) < first($1) }
+    }
+
+    func createSongPerClip() {
+        edit(requiresPause: false) { p in
+            for c in p.clips.sorted(by: { $0.start < $1.start }) where p.song(containing: c.id) == nil {
+                p.songs.append(Song(name: c.name, color: c.color, clipIDs: [c.id]))
+            }
+            AppModel.sortSongsByStart(&p)
+        }
+    }
+
+    func renameSong(_ id: UUID, _ name: String) {
+        edit(requiresPause: false) { p in
+            if let i = p.songIndex(id) { p.songs[i].name = name }
+        }
+    }
+
+    func setSongColor(_ id: UUID, _ color: ClipColor) {
+        edit(requiresPause: false) { p in
+            guard let i = p.songIndex(id) else { return }
+            p.songs[i].color = color
+            for cid in p.songs[i].clipIDs {
+                if let ci = p.clipIndex(cid) { p.clips[ci].color = color; p.clips[ci].overrides.insert("color") }
+            }
+        }
+    }
+
+    // MARK: Clipe: cor, nome, ganho, envelope
+
+    func setClipColor(_ ids: Set<UUID>, _ color: ClipColor) {
+        edit(requiresPause: false) { p in
+            for id in ids { if let i = p.clipIndex(id) { p.clips[i].color = color; p.clips[i].overrides.insert("color") } }
+        }
+    }
+
+    func renameClip(_ id: UUID, _ name: String) {
+        edit(requiresPause: false) { p in
+            guard let i = p.clipIndex(id) else { return }
+            let old = p.clips[i].name
+            p.clips[i].name = name
+            p.clips[i].overrides.insert("name")
+            // Música de um clipe só, com o mesmo nome: acompanha a troca.
+            if let s = p.song(containing: id), s.clipIDs.count == 1, s.name == old, let k = p.songIndex(s.id) {
+                p.songs[k].name = name
+            }
+        }
+    }
+
+    func setGain(_ id: UUID, _ db: Double) {
+        edit { p in
+            if let i = p.clipIndex(id) { p.clips[i].gainDB = min(24, max(Gain.silenceDB, db)); p.clips[i].overrides.insert("gain") }
+        }
+    }
+
+    func setFade(_ id: UUID, isIn: Bool, _ fade: Fade) {
+        edit { p in
+            guard let i = p.clipIndex(id) else { return }
+            var f = fade
+            f.length = max(0, min(f.length, p.clips[i].length))
+            if isIn { p.clips[i].fadeIn = f; p.clips[i].overrides.insert("fadeIn") } else { p.clips[i].fadeOut = f; p.clips[i].overrides.insert("fadeOut") }
+        }
+    }
+
+    func addPoint(_ clipID: UUID, time: Int64, db: Double) -> UUID? {
+        var newID: UUID?
+        edit { p in
+            guard let i = p.clipIndex(clipID) else { return }
+            let pt = GainPoint(time: max(0, min(time, p.clips[i].length)), db: db)
+            p.clips[i].envelope.append(pt)
+            p.clips[i].envelope.sort { $0.time < $1.time }
+            p.clips[i].overrides.insert("envelope")
+            newID = pt.id
+        }
+        if let newID { selectedPoint = newID }
+        return newID
+    }
+
+    /// Ponto no tempo da agulha, com o valor atual da curva.
+    func addPointAtPlayhead() {
+        guard let c = selectedClip else { say("Selecione um clipe."); return }
+        let local = engine.position - c.start
+        guard local >= 0, local <= c.length else { say("A agulha não está sobre o clipe selecionado."); return }
+        _ = addPoint(c.id, time: local, db: Gain.envelopeDB(c.envelope, at: local))
+    }
+
+    func movePointLive(_ clipID: UUID, _ pointID: UUID, time: Int64, db: Double) {
+        editLive { p in
+            guard let i = p.clipIndex(clipID), let k = p.clips[i].envelope.firstIndex(where: { $0.id == pointID }) else { return }
+            p.clips[i].envelope[k].time = max(0, min(time, p.clips[i].length))
+            p.clips[i].envelope[k].db = max(Gain.silenceDB, min(12, db))
+            p.clips[i].envelope.sort { $0.time < $1.time }
+            p.clips[i].overrides.insert("envelope")
+        }
+    }
+
+    func setPoint(_ clipID: UUID, _ pointID: UUID, time: Int64? = nil, db: Double? = nil) {
+        edit { p in
+            guard let i = p.clipIndex(clipID), let k = p.clips[i].envelope.firstIndex(where: { $0.id == pointID }) else { return }
+            if let time { p.clips[i].envelope[k].time = max(0, min(time, p.clips[i].length)) }
+            if let db { p.clips[i].envelope[k].db = max(Gain.silenceDB, min(12, db)) }
+            p.clips[i].envelope.sort { $0.time < $1.time }
+            p.clips[i].overrides.insert("envelope")
+        }
+    }
+
+    func deletePoint(_ clipID: UUID, _ pointID: UUID) {
+        edit { p in
+            guard let i = p.clipIndex(clipID) else { return }
+            p.clips[i].envelope.removeAll { $0.id == pointID }
+            p.clips[i].overrides.insert("envelope")
+        }
+        if selectedPoint == pointID { selectedPoint = nil }
+    }
+
+    func deleteSelectedPoint() {
+        guard let c = selectedClip, let pt = selectedPoint else { return }
+        deletePoint(c.id, pt)
+    }
+
+    func restoreOrigin(_ clipID: UUID) {
+        edit { p in
+            guard let i = p.clipIndex(clipID), let o = p.clips[i].origin else { return }
+            p.clips[i].gainDB = o.gainDB
+            p.clips[i].envelope = o.envelope
+            p.clips[i].fadeIn = o.fadeIn
+            p.clips[i].fadeOut = o.fadeOut
+            p.clips[i].name = o.name
+            p.clips[i].overrides = p.clips[i].overrides.intersection(["color"])
+        }
+    }
+
+    // MARK: Mídias
+
+    func relink(_ mediaID: UUID) {
+        guard let m = project.media(mediaID) else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio]
+        panel.message = "Localize “\(m.fileName)”"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let info = probeMedia(url) else { say("Arquivo ilegível."); return }
+        if m.frames > 0 && (info.frames != m.frames || info.channels != m.channels || info.sampleRate != m.sampleRate) {
+            let a = NSAlert()
+            a.messageText = "O arquivo escolhido é diferente do registrado."
+            a.informativeText = "Registrado: \(m.channels) canal(is), \(Int(m.sampleRate)) Hz, \(m.frames) quadros.\nEscolhido: \(info.channels) canal(is), \(Int(info.sampleRate)) Hz, \(info.frames) quadros.\n\nUse só se for a mesma música (por exemplo, nova exportação)."
+            a.addButton(withTitle: "Cancelar")
+            a.addButton(withTitle: "Usar este arquivo")
+            guard a.runModal() == .alertSecondButtonReturn else { return }
+        }
+        edit { p in
+            guard let i = p.media.firstIndex(where: { $0.id == mediaID }) else { return }
+            let attrs = MediaLocator.fileAttributes(url)
+            p.media[i].path = url.path
+            p.media[i].sampleRate = info.sampleRate
+            p.media[i].channels = info.channels
+            p.media[i].frames = info.frames
+            p.media[i].fileSize = attrs.size
+            p.media[i].modified = attrs.modified
+        }
+        waveforms.forget(path: url.path)
+        verifyMedia()
+    }
+
+    // MARK: Seleção
+
+    func selectClip(_ id: UUID?, extend: Bool = false) {
+        selectedLink = nil
+        selectedPoint = nil
+        guard let id else { selectedClips = []; return }
+        if extend {
+            if selectedClips.contains(id) { selectedClips.remove(id) } else { selectedClips.insert(id) }
+        } else {
+            selectedClips = [id]
+        }
+    }
+
+    func selectLink(_ songID: UUID) {
+        selectedClips = []
+        selectedPoint = nil
+        selectedLink = songID
+    }
+
+    /// Enquadra a música inteira na vista (a reprodução não muda).
+    func frameSong(_ id: UUID) {
+        guard let s = project.song(id) else { return }
+        let cs = s.clipIDs.compactMap { project.clip($0) }
+        guard let a = cs.map(\.start).min(), let b = cs.map(\.end).max() else { return }
+        selectedLink = nil
+        selectedPoint = nil
+        selectedClips = Set(s.clipIDs)
+        timeline?.frame(from: project.seconds(a), to: project.seconds(b))
+    }
+
+    func selectSong(_ id: UUID) {
+        guard let s = project.song(id) else { return }
+        selectedLink = nil
+        selectedPoint = nil
+        selectedClips = Set(s.clipIDs)
+        if let first = s.clipIDs.compactMap({ project.clip($0) }).min(by: { $0.start < $1.start }) {
+            timeline?.reveal(seconds: project.seconds(first.start))
+        }
+    }
+}

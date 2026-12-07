@@ -1,0 +1,99 @@
+import SwiftUI
+import AppKit
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var model: AppModel?
+
+    private var pendingURLs: [URL] = []
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        let args = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") && ($0.hasSuffix(".espetaculo") || $0.hasSuffix(".sesx")) }
+        pendingURLs += args.map { URL(fileURLWithPath: $0) }
+        openPendingSoon()
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        pendingURLs += urls
+        openPendingSoon()
+    }
+
+    /// Espera a janela e o modelo existirem antes de abrir.
+    private func openPendingSoon() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            guard let model = self.model else { self.openPendingSoon(); return }
+            let urls = self.pendingURLs
+            self.pendingURLs.removeAll()
+            MainActor.assumeIsolated { if let u = urls.last { model.open(url: u) } }
+        }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let model else { return .terminateNow }
+        return MainActor.assumeIsolated { model.confirmDiscard() } ? .terminateNow : .terminateCancel
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
+@main
+struct PlayerApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    @StateObject private var model = AppModel()
+
+    var body: some Scene {
+        Window("ARTT Cue", id: "main") {
+            MainView()
+                .environmentObject(model)
+                .frame(minWidth: 1100, minHeight: 620)
+                .preferredColorScheme(.dark)
+                .onAppear { delegate.model = model }
+        }
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("Novo projeto") { model.newProject() }.keyboardShortcut("n")
+                Button("Abrir projeto…") { model.openProject() }.keyboardShortcut("o")
+                Divider()
+                Button("Importar sessão do Audition…") { model.importSession() }.keyboardShortcut("i")
+                Button("Atualizar do Audition…") { model.updateFromAudition() }.keyboardShortcut("u", modifiers: [.command, .shift])
+                Button("Adicionar músicas…") { model.addAudioFiles() }.keyboardShortcut("a", modifiers: [.command, .shift])
+            }
+            CommandGroup(replacing: .saveItem) {
+                Button("Salvar") { model.save() }.keyboardShortcut("s")
+                Button("Salvar como…") { model.saveAs() }.keyboardShortcut("s", modifiers: [.command, .shift])
+            }
+            CommandGroup(replacing: .undoRedo) {
+                Button("Desfazer") { model.undoCommand() }.keyboardShortcut("z")
+                Button("Refazer") { model.redoCommand() }.keyboardShortcut("z", modifiers: [.command, .shift])
+            }
+            CommandMenu("Reprodução") {
+                Button("Tocar / pausar (espaço)") { model.togglePlay() }
+                Button("Mostrar reprodução") { model.showPlayback() }.keyboardShortcut("l")
+                Toggle("Acompanhar a agulha", isOn: $model.follow)
+                Divider()
+                Button("Ver tudo") { model.timeline?.zoomToFit() }.keyboardShortcut("0")
+                Button("Aproximar") { model.timeline?.zoom(by: 1.4) }.keyboardShortcut("=")
+                Button("Afastar") { model.timeline?.zoom(by: 0.7) }.keyboardShortcut("-")
+                Divider()
+                Button("Trilhas mais altas") { model.timeline?.changeTrackHeight(by: 1.2) }.keyboardShortcut("=", modifiers: [.command, .option])
+                Button("Trilhas mais baixas") { model.timeline?.changeTrackHeight(by: 1 / 1.2) }.keyboardShortcut("-", modifiers: [.command, .option])
+                Button("Ajustar trilhas à janela") { model.timeline?.fitTracks() }
+                Divider()
+                Button("Agulha B: música anterior (⌥← ou ⌘←)") { model.moveCue(forward: false) }
+                Button("Agulha B: próxima música (⌥→ ou ⌘→)") { model.moveCue(forward: true) }
+                Button("Limpar agulha B (Esc)") { model.clearCue() }.disabled(model.cue == nil)
+            }
+            CommandGroup(replacing: .help) {
+                Button("Atalhos do teclado") { model.showShortcuts = true }.keyboardShortcut("/")
+            }
+            CommandMenu("Projeto") {
+                Toggle("Editar volume na timeline", isOn: $model.volumeMode).keyboardShortcut("e")
+                Button("Ponto de volume na agulha") { model.addPointAtPlayhead() }.keyboardShortcut("k")
+                Divider()
+                Button("Mídias…") { model.showMediaSheet = true }
+                Button("Relatório de compatibilidade…") { model.showReport = true }.disabled(model.project.origin == nil)
+            }
+        }
+    }
+}
