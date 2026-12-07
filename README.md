@@ -37,7 +37,7 @@ A interface está em português do Brasil.
 ## Compilar e abrir
 
 ```bash
-git clone https://github.com/<usuario>/artt-cue.git
+git clone https://github.com/Guilhermeartt/artt-cue.git
 cd artt-cue
 ./build_app.sh                 # gera dist/ARTT Cue.app (assinatura ad hoc)
 open "dist/ARTT Cue.app"
