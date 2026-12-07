@@ -976,6 +976,7 @@ struct ShortcutsSheet: View {
             ("⌘0", "Ver tudo e ajustar a altura das trilhas"),
             ("⌥⌘P", "Mostrar ou ocultar o painel de andamento (barra da direita)"),
             ("⌘Espaço · apertar o botão giratório", "Ver tudo (no app, o Spotlight fica desligado)"),
+            ("Girar o botão giratório pelo Bluetooth", "Anda a vista como a roda no cabo (no app, a roda não muda o volume)"),
             ("⌥⌘= / ⌥⌘−", "Trilhas mais altas / mais baixas"),
             ("Vista geral (faixa de baixo)", "Clique ou arraste para levar a vista até lá"),
             ("Duplo clique na barra do nome ou na música", "Enquadra o clipe ou a música"),

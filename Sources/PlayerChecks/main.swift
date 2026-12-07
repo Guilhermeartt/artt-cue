@@ -549,5 +549,21 @@ do {
     check(RecentProjects.titles(["/m/A/Show.espetaculo", "/n/B/Show.espetaculo"]) == ["Show — A", "Show — B"], "pasta de cima basta")
 }
 
+// Roda do controle pelo Bluetooth: a mesma aceleração que o macOS dá à roda no cabo
+do {
+    var a = WheelAcceleration()
+    check(a.step(at: 10, sign: 1) == 0.1, "clique isolado vale 0,1 linha, como no cabo")
+    // Giro rápido (33 ms entre cliques): no cabo, 0,1 → 0,8 → 3,1 → 4,6 → 5,6 … → ~8,3.
+    let fast = (1...14).map { a.step(at: 10 + Double($0) * 0.033, sign: 1) }
+    check(abs(fast[0] - 0.85) < 0.2 && abs(fast[1] - 3.1) < 0.4 && abs(fast[3] - 5.7) < 0.4, "começo do giro rápido como no cabo: \(fast.prefix(4).map { String(format: "%.2f", $0) })")
+    check(abs(fast[13] - 8.5) < 0.3, "giro rápido chega a ~8,4 linhas por clique")
+    // Giro devagar (60 ms): no cabo, estabiliza em ~6,3.
+    var b = WheelAcceleration()
+    let slow = (0...20).map { b.step(at: Double($0) * 0.06, sign: -1) }
+    check(slow.allSatisfy { $0 < 0 } && abs(slow[20] + 6.3) < 0.3, "giro devagar para a esquerda estabiliza em ~6,3 linhas")
+    check(b.step(at: 20 * 0.06 + 0.2, sign: -1) == -0.1, "pausa de 0,2 s recomeça devagar")
+    check(b.step(at: 20 * 0.06 + 0.23, sign: 1) == 0.1, "trocar o sentido recomeça devagar")
+}
+
 print("\n\(passes) verificação(ões) ok, \(failures) falha(s).")
 exit(failures == 0 ? 0 : 1)

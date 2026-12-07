@@ -11,7 +11,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         InputLog.startIfRequested()
-        MainActor.assumeIsolated { HotkeyGuard.install() }
+        MainActor.assumeIsolated {
+            HotkeyGuard.install()
+            ControllerRemap.install()
+        }
         let args = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") && ($0.hasSuffix(".espetaculo") || $0.hasSuffix(".sesx")) }
         pendingURLs += args.map { URL(fileURLWithPath: $0) }
         openPendingSoon()
@@ -99,6 +102,11 @@ struct PlayerApp: App {
                 Button("Tocar / pausar (espaço)") { model.togglePlay() }
                 Button("Mostrar reprodução") { model.showPlayback() }.keyboardShortcut("l")
                 Toggle("Acompanhar a agulha", isOn: $model.follow)
+                Divider()
+                Toggle("Roda do controle pelo Bluetooth", isOn: Binding(get: { model.controllerBluetooth },
+                                                                     set: { v in Task { @MainActor in model.setControllerBluetooth(v) } }))
+                Toggle("Inverter o sentido da roda do controle Bluetooth", isOn: $model.controllerInvert)
+                    .disabled(!model.controllerBluetooth)
                 Divider()
                 Button("Ver tudo") { model.timeline?.zoomToFit() }.keyboardShortcut("0")
                 Button("Aproximar") { model.timeline?.zoom(by: 1.4) }.keyboardShortcut("=")

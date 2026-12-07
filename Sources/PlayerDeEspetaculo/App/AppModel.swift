@@ -85,6 +85,16 @@ final class AppModel: ObservableObject {
             timeline?.notesLaneChanged()
         }
     }
+    /// Primeira roda do controle MINI_KEYBOARD pelo Bluetooth, lida direto do aparelho
+    /// (ControllerHID; precisa da permissão Monitoramento de Entrada). Reprodução › Roda do controle.
+    @Published private(set) var controllerBluetooth: Bool = UserDefaults.standard.bool(forKey: "controle.bluetooth")
+    /// Inverte o sentido da primeira roda do controle MINI_KEYBOARD pelo Bluetooth
+    /// (Reprodução › Inverter o sentido da roda do controle Bluetooth). Pelo cabo não muda nada.
+    @Published var controllerInvert: Bool = UserDefaults.standard.bool(forKey: "controle.inverter") {
+        didSet { UserDefaults.standard.set(controllerInvert, forKey: "controle.inverter") }
+    }
+    /// A mesma aceleração que o macOS dá à roda do controle no cabo.
+    private var controllerAccel = WheelAcceleration()
     @Published var volumeMode = false
     @Published var follow = true
     @Published private(set) var transport: TransportStatus = .empty
@@ -130,6 +140,7 @@ final class AppModel: ObservableObject {
         syncHolds()
         startEngine()
         installKeyMonitor()
+        setupController()
         let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -483,7 +494,11 @@ final class AppModel: ObservableObject {
         defer { lastCommandDown = -1 }
         guard lastCommandDown >= 0, event.timestamp - lastCommandDown < 0.15 else { return }
         guard NSApp.modalWindow == nil, let w = event.window ?? NSApp.keyWindow, w === timeline?.window,
-              w.attachedSheet == nil, !(w.firstResponder is NSText) else { return }
+              w.attachedSheet == nil, !(w.firstResponder is NSText) else {
+            InputLog.note("controle: aperto ignorado (diálogo, folha ou campo de texto com foco)")
+            return
+        }
+        InputLog.note("controle: aperto → Ver tudo")
         timeline?.zoomToFit()
     }
 
@@ -495,6 +510,7 @@ final class AppModel: ObservableObject {
         guard NSApp.modalWindow == nil, let w = event.window ?? NSApp.keyWindow, w === timeline?.window,
               w.attachedSheet == nil, !(w.firstResponder is NSText) else { return event }
         lastControlDown = -1
+        InputLog.note("controle: ⌃\(key == 124 ? "→" : "←") → zoom")
         timeline?.zoom(by: key == 124 ? 1.25 : 0.8)
         return nil
     }
@@ -504,6 +520,11 @@ final class AppModel: ObservableObject {
     private func handleKey(_ event: NSEvent) -> NSEvent? {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let key = event.keyCode
+        if (key == ControllerRemap.rightKey || key == ControllerRemap.leftKey) && mods.isEmpty {
+            // Só aparecem se o remapeamento um dia entregar F18/F17; a leitura direta já anda a vista.
+            if !ControllerHID.shared.isRunning, !event.isARepeat { controllerClick(right: key == ControllerRemap.rightKey) }
+            return nil
+        }
         // Teclas do transporte: espaço, ⌥/⌘ ← → (agulha B), Esc (limpar B).
         // "Tocar B" não tem tecla, a pedido do usuário: só o botão da tela.
         let handled: Bool
@@ -522,7 +543,7 @@ final class AppModel: ObservableObject {
         case 49 where mods == .command:
             // ⌘Espaço: aperto do botão giratório do controle de navegação → Ver tudo.
             // O Spotlight fica desligado enquanto o app está na frente (HotkeyGuard).
-            if !event.isARepeat { timeline?.zoomToFit() }
+            if !event.isARepeat { InputLog.note("controle: ⌘Espaço → Ver tudo"); timeline?.zoomToFit() }
         case 49:
             if event.isARepeat { return nil } // segurar o espaço não repete a alternância
             togglePlay()
@@ -543,6 +564,90 @@ final class AppModel: ObservableObject {
             return event
         }
         return nil
+    }
+
+    // MARK: Roda do controle pelo Bluetooth
+
+    private func setupController() {
+        ControllerHID.shared.onClick = { [weak self] right in self?.controllerClick(right: right) }
+        if controllerBluetooth, ControllerHID.granted { startController() }
+        // Permissão dada nos Ajustes com o app aberto: tenta de novo ao voltar para o app.
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.controllerBluetooth, !ControllerHID.shared.isRunning, ControllerHID.granted else { return }
+                if self.startController() { self.say("Roda do controle pelo Bluetooth ligada.") }
+            }
+        }
+    }
+
+    @discardableResult
+    private func startController() -> Bool {
+        let ok = ControllerHID.shared.start()
+        ControllerRemap.enabled = ok
+        return ok
+    }
+
+    /// Reprodução › Roda do controle pelo Bluetooth.
+    func setControllerBluetooth(_ on: Bool) {
+        func store(_ v: Bool) {
+            controllerBluetooth = v
+            UserDefaults.standard.set(v, forKey: "controle.bluetooth")
+        }
+        guard on else {
+            ControllerHID.shared.stop()
+            ControllerRemap.enabled = false
+            store(false)
+            return
+        }
+        if ControllerHID.granted {
+            store(true)
+            if startController() { say("Roda do controle pelo Bluetooth ligada.") }
+            else { say("Não foi possível ler o controle. Confira se ele está ligado e no Bluetooth.") }
+            return
+        }
+        let a = NSAlert()
+        a.messageText = "Usar a primeira roda do controle pelo Bluetooth"
+        a.informativeText = """
+        Pelo Bluetooth, a primeira roda do MINI_KEYBOARD manda as teclas de volume do Mac em vez de \
+        uma roda de mouse. Para ela andar a timeline como no cabo, o ARTT Cue lê esses cliques direto \
+        do controle e, enquanto está na frente, impede que eles mudem o volume do Mac.
+
+        O macOS só permite ler o controle com a permissão Monitoramento de Entrada, porque ele também \
+        é um teclado. Na prática, essa permissão deixaria o app receber o que é digitado em qualquer \
+        aplicativo; o ARTT Cue lê só as teclas de volume desse controle. Dá para desligar quando quiser.
+
+        Na próxima tela, ative o ARTT Cue em Ajustes do Sistema › Privacidade e Segurança › \
+        Monitoramento de Entrada. Depois de cada atualização do app pode ser preciso ativar de novo.
+        """
+        a.addButton(withTitle: "Continuar")
+        a.addButton(withTitle: "Cancelar")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        store(true)
+        if ControllerHID.requestAccess(), startController() {
+            say("Roda do controle pelo Bluetooth ligada.")
+            return
+        }
+        if ControllerHID.denied,
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
+            NSWorkspace.shared.open(url)
+        }
+        say("Ative o ARTT Cue em Monitoramento de Entrada e volte para o app.", seconds: 15)
+    }
+
+    /// Um clique da primeira roda do controle pelo Bluetooth. Faz o mesmo que essa roda faz no
+    /// cabo: anda a vista na horizontal, com a aceleração do macOS, e nunca mexe na reprodução.
+    /// Girar para a direita equivale ao deltaY positivo da roda no cabo (a vista volta no tempo).
+    private func controllerClick(right: Bool) {
+        guard NSApp.isActive, NSApp.modalWindow == nil, let tl = timeline, let w = tl.window,
+              w.isKeyWindow || w.isMainWindow, w.attachedSheet == nil else {
+            InputLog.note("controle: roda ignorada (app sem foco, diálogo ou folha aberta)")
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let lines = controllerAccel.step(at: now, sign: right ? 1 : -1) * (controllerInvert ? -1 : 1)
+        // Como TimelineView.scrollWheel com roda sem precisão: 10 pontos por linha, deltaY > 0 volta.
+        tl.nudge(points: CGFloat(-lines * 10))
+        InputLog.note(String(format: "controle: roda %@ → %.2f linhas (vista %@)", right ? "→" : "←", lines, lines > 0 ? "volta" : "avança"))
     }
 
     // MARK: Edição com desfazer

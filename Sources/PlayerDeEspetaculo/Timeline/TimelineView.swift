@@ -369,6 +369,15 @@ final class TimelineNSView: NSView {
         updatePlayhead(force: true)
     }
 
+    /// Clique da roda do controle pelo Bluetooth (ControllerRemap): anda a vista na horizontal, como
+    /// a roda comum quando as faixas cabem na altura. `points` > 0 leva para o fim do espetáculo.
+    func nudge(points: CGFloat) {
+        scrollSec += Double(points / pxPerSec)
+        clampScroll()
+        needsDisplay = true
+        updatePlayhead(force: true)
+    }
+
     /// Move só a vista (nunca a reprodução).
     func pan(seconds d: Double) {
         scrollSec += d
