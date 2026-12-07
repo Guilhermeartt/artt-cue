@@ -4,8 +4,8 @@ import Foundation
 /// MINI_KEYBOARD no cabo, onde o macOS acelera a roda de mouse: um clique isolado vale 0,1 linha;
 /// num giro contínuo os passos sobem (0,8 → 3,1 → 4,7 → 5,7 …) até ~8,4 linhas com ~33 ms entre
 /// cliques, ~6,3 com ~60 ms e ~5 com ~80 ms, e voltam a 0,1 depois de uma pausa de ~0,13 s.
-/// Pelo Bluetooth a mesma roda chega como teclas (Volume + / −, remapeadas pelo app), sem
-/// aceleração nenhuma; esta conta devolve o mesmo deltaY que a roda teria no cabo.
+/// Pelo Bluetooth só chega a mesma roda apertada e girada, como teclas (Volume + / −, remapeadas
+/// pelo app), sem aceleração nenhuma; esta conta devolve o mesmo deltaY que a roda teria no cabo.
 public struct WheelAcceleration: Sendable {
     /// Pausa (s) depois da qual o giro recomeça devagar.
     public static let restart: Double = 0.13

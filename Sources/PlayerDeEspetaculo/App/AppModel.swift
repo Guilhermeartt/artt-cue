@@ -85,8 +85,9 @@ final class AppModel: ObservableObject {
             timeline?.notesLaneChanged()
         }
     }
-    /// Primeira roda do controle MINI_KEYBOARD pelo Bluetooth, lida direto do aparelho
-    /// (ControllerHID; precisa da permissão Monitoramento de Entrada). Reprodução › Roda do controle.
+    /// Primeira roda do controle MINI_KEYBOARD apertada e girada pelo Bluetooth, lida direto do
+    /// aparelho (ControllerHID; precisa da permissão Monitoramento de Entrada). Girar sem apertar
+    /// não chega ao Mac pelo Bluetooth. Reprodução › Roda do controle.
     @Published private(set) var controllerBluetooth: Bool = UserDefaults.standard.bool(forKey: "controle.bluetooth")
     /// Inverte o sentido da primeira roda do controle MINI_KEYBOARD pelo Bluetooth
     /// (Reprodução › Inverter o sentido da roda do controle Bluetooth). Pelo cabo não muda nada.
@@ -606,18 +607,21 @@ final class AppModel: ObservableObject {
             return
         }
         let a = NSAlert()
-        a.messageText = "Usar a primeira roda do controle pelo Bluetooth"
+        a.messageText = "Andar a timeline apertando e girando a primeira roda pelo Bluetooth"
         a.informativeText = """
-        Pelo Bluetooth, a primeira roda do MINI_KEYBOARD manda as teclas de volume do Mac em vez de \
-        uma roda de mouse. Para ela andar a timeline como no cabo, o ARTT Cue lê esses cliques direto \
-        do controle e, enquanto está na frente, impede que eles mudem o volume do Mac.
+        Pelo Bluetooth, girar a primeira roda do MINI_KEYBOARD sem apertar não chega ao Mac: no cabo \
+        ela é uma roda de mouse, e pelo Bluetooth o controle não tem mouse. Apertando e girando, ela \
+        manda as teclas de volume do Mac. Com esta opção, o ARTT Cue lê esses cliques direto do \
+        controle, anda a timeline como a roda no cabo e, enquanto está na frente, impede que eles \
+        mudem o volume do Mac.
 
         O macOS só permite ler o controle com a permissão Monitoramento de Entrada, porque ele também \
         é um teclado. Na prática, essa permissão deixaria o app receber o que é digitado em qualquer \
         aplicativo; o ARTT Cue lê só as teclas de volume desse controle. Dá para desligar quando quiser.
 
         Na próxima tela, ative o ARTT Cue em Ajustes do Sistema › Privacidade e Segurança › \
-        Monitoramento de Entrada. Depois de cada atualização do app pode ser preciso ativar de novo.
+        Monitoramento de Entrada. Depois de cada atualização do app pode ser preciso tirar o ARTT Cue \
+        da lista (botão −) e ligar esta opção de novo.
         """
         a.addButton(withTitle: "Continuar")
         a.addButton(withTitle: "Cancelar")
@@ -631,11 +635,13 @@ final class AppModel: ObservableObject {
            let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
             NSWorkspace.shared.open(url)
         }
-        say("Ative o ARTT Cue em Monitoramento de Entrada e volte para o app.", seconds: 15)
+        say("Ative o ARTT Cue em Monitoramento de Entrada e volte para o app. Se ele já aparece ligado, "
+            + "tire-o da lista com − e ligue esta opção de novo.", seconds: 20)
     }
 
-    /// Um clique da primeira roda do controle pelo Bluetooth. Faz o mesmo que essa roda faz no
-    /// cabo: anda a vista na horizontal, com a aceleração do macOS, e nunca mexe na reprodução.
+    /// Um clique da primeira roda do controle, apertada e girada, pelo Bluetooth. Faz o mesmo que
+    /// essa roda girada sem apertar faz no cabo: anda a vista na horizontal, com a aceleração do
+    /// macOS, e nunca mexe na reprodução.
     /// Girar para a direita equivale ao deltaY positivo da roda no cabo (a vista volta no tempo).
     private func controllerClick(right: Bool) {
         guard NSApp.isActive, NSApp.modalWindow == nil, let tl = timeline, let w = tl.window,

@@ -3,11 +3,12 @@ import IOKit
 import IOKit.hid
 
 /// Controle de navegação MINI_KEYBOARD pelo Bluetooth: tira do sistema as teclas de volume da
-/// primeira roda, para o volume do Mac não mudar enquanto ela anda a timeline.
+/// primeira roda apertada e girada, para o volume do Mac não mudar enquanto ela anda a timeline.
 ///
-/// Pelo cabo, a primeira roda do controle é uma roda de mouse. Pelo Bluetooth o aparelho não tem
-/// mouse (só teclado, teclas de mídia e toque), e a mesma roda manda Volume + (para a direita) e
-/// Volume − (para a esquerda). Com a leitura direta ligada (`ControllerHID`) e o ARTT Cue na
+/// Pelo cabo, girar a primeira roda é uma roda de mouse, e apertar e girar manda Volume + (para a
+/// direita) e Volume − (para a esquerda). Pelo Bluetooth o aparelho não tem mouse (só teclado,
+/// teclas de mídia e toque): girar sem apertar não manda nada ao Mac (conferido com os relatórios
+/// do aparelho), e apertar e girar manda o mesmo volume. Com a leitura direta ligada (`ControllerHID`) e o ARTT Cue na
 /// frente, o app remapeia só esse aparelho, só pelo Bluetooth, Volume + → F18 e Volume − → F17
 /// com o `hidutil` do macOS. Nos testes (macOS 26), o remapeamento some com as teclas de volume
 /// e não entrega F18/F17 ao app; se um dia entregar, o app as engole. Não grava nada: some ao sair

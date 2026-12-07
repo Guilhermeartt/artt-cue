@@ -1,10 +1,11 @@
 import AppKit
 import IOKit.hid
 
-/// Lê a primeira roda do controle MINI_KEYBOARD direto do aparelho quando ele está no Bluetooth.
+/// Lê a primeira roda do controle MINI_KEYBOARD, apertada e girada, direto do aparelho quando ele
+/// está no Bluetooth.
 ///
-/// Pelo Bluetooth o aparelho não tem mouse e essa roda manda Volume + (direita) e Volume −
-/// (esquerda). O remapeamento do macOS (`ControllerRemap`) tira essas teclas do sistema, para o
+/// Pelo Bluetooth o aparelho não tem mouse: girar essa roda sem apertar não manda nada ao Mac, e
+/// apertar e girar manda Volume + (direita) e Volume − (esquerda). O remapeamento do macOS (`ControllerRemap`) tira essas teclas do sistema, para o
 /// volume do Mac não mudar, mas não as entrega ao app como outra tecla. Por isso o app lê os
 /// cliques no próprio aparelho. O macOS só deixa ler um aparelho que também é teclado com a
 /// permissão Monitoramento de Entrada; o código lê só os valores de volume desse controle.

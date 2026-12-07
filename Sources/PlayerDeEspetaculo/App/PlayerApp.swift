@@ -103,7 +103,7 @@ struct PlayerApp: App {
                 Button("Mostrar reprodução") { model.showPlayback() }.keyboardShortcut("l")
                 Toggle("Acompanhar a agulha", isOn: $model.follow)
                 Divider()
-                Toggle("Roda do controle pelo Bluetooth", isOn: Binding(get: { model.controllerBluetooth },
+                Toggle("Roda do controle pelo Bluetooth (apertar e girar)", isOn: Binding(get: { model.controllerBluetooth },
                                                                      set: { v in Task { @MainActor in model.setControllerBluetooth(v) } }))
                 Toggle("Inverter o sentido da roda do controle Bluetooth", isOn: $model.controllerInvert)
                     .disabled(!model.controllerBluetooth)
