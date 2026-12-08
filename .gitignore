@@ -1,6 +1,8 @@
 # Compilação
 .build/
+.build-macos13/
 dist/
+dist-macos13/
 .swiftpm/
 *.xcodeproj/
 xcuserdata/

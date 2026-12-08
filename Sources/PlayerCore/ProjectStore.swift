@@ -62,6 +62,35 @@ public enum ProjectStore {
     }
 }
 
+/// Projeto levado para outro computador: as mídias que não estão no caminho gravado são
+/// procuradas pelo nome na pasta do projeto e nas subpastas (até 4 níveis), como numa
+/// pasta "Músicas" ao lado do `.espetaculo`. Com tamanho gravado, só aceita o mesmo tamanho.
+public enum MediaRelocator {
+    public static func relocateMissing(_ project: Project, near projectURL: URL) -> (project: Project, found: Int) {
+        let fm = FileManager.default
+        let missing = project.media.indices.filter { !fm.fileExists(atPath: project.media[$0].path) }
+        guard !missing.isEmpty else { return (project, 0) }
+        let base = projectURL.deletingLastPathComponent()
+        var byName: [String: [URL]] = [:]
+        if let en = fm.enumerator(at: base, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles, .skipsPackageDescendants]) {
+            for case let u as URL in en {
+                if en.level > 4 { en.skipDescendants(); continue }
+                byName[u.lastPathComponent.precomposedStringWithCanonicalMapping, default: []].append(u)
+            }
+        }
+        var p = project, found = 0
+        for i in missing {
+            let m = p.media[i]
+            let candidates = byName[m.fileName.precomposedStringWithCanonicalMapping] ?? []
+            let match = candidates.first { m.fileSize <= 0 || MediaLocator.fileAttributes($0).size == m.fileSize }
+            guard let url = match else { continue }
+            p.media[i].path = url.path
+            found += 1
+        }
+        return (p, found)
+    }
+}
+
 /// Verificação das mídias de um projeto.
 public enum MediaCheck {
     public struct Issue: Identifiable {

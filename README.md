@@ -24,7 +24,8 @@ O nome vem de *cue*, a deixa do teatro: o sinal combinado para a próxima músic
 - **Agulha A e agulha B:** a régua move a reprodução (A); clicar nas faixas, ou ⌥→ / ⌥←, prepara a agulha B na próxima música sem mexer no som. O botão **Tocar B** corta a música atual na hora (rampa de 5 ms, sem estalo) e toca só a música de B.
 - **Painel de andamento** (barra da direita, liga e desliga com ⌥⌘P): música atual com anel de porcentagem, decorrido e quanto falta, barra até a metade e o fim; contagem até a próxima música com a transição; o espetáculo inteiro em barra colorida por música, com quanto falta para terminar e a hora prevista do fim. Cada quadro pode ser ligado ou desligado.
 - **Roteiro do espetáculo** (faixa embaixo das trilhas, ⌥⌘R): anotações no tempo que seguem a timeline como legenda — a atual e a próxima com contagem, também no painel. Cada anotação tem uma **situação** (42 prontas, como Deixa, Posiciona a música, Música direto, Fecha a cortina, Blecaute, 3º sinal; ou as criadas para o espetáculo) e um texto livre, e acompanha a música em que cai. As marcadas com ⏸ (Deixa, Fecha a cortina, Intervalo…) **param a música ali e esperam o operador** — espaço continua; cada anotação pode mudar isso, e Roteiro › Respeitar as paradas liga ou desliga todas. Cria com o botão direito na faixa, duplo clique ou ⌥⌘N, ajusta arrastando, e o roteiro inteiro entra e sai como texto (menu Roteiro).
-- **Controle de navegação externo** (botão giratório Bluetooth): a roda comum anda a timeline na horizontal quando as trilhas cabem na tela; ⌃← / ⌃→ dão zoom; o aperto (⌘ sozinho ou ⌘Espaço) mostra a timeline inteira. Enquanto o app está na frente, o atalho do Spotlight fica desligado e volta ao sair. Pelo Bluetooth, controles como o MINI_KEYBOARD não têm mouse: girar a roda sem apertar não chega ao Mac, e apertar e girar manda teclas de volume. **Reprodução › Roda do controle pelo Bluetooth (apertar e girar)** lê esses cliques direto do controle (pede a permissão Monitoramento de Entrada do macOS), anda a timeline com a mesma aceleração da roda e, com o app na frente, não deixa o volume do Mac mudar. Depois de atualizar o app, pode ser preciso tirar o ARTT Cue da lista de Monitoramento de Entrada (botão −) e ligar a opção de novo. Para descobrir o que outro controle manda: `--registrar-entrada <arquivo>`.
+- **Controle de navegação externo** (botão giratório Bluetooth): a roda comum anda a timeline na horizontal quando as trilhas cabem na tela; ⌃← / ⌃→ dão zoom; o aperto (⌘ sozinho ou ⌘Espaço) mostra a timeline inteira. Enquanto o app está na frente, o atalho do Spotlight fica desligado e volta ao sair. Pelo Bluetooth, controles como o MINI_KEYBOARD não têm mouse e o giro de fábrica (roda de mouse) não chega ao Mac: reprogramado no próprio controle para **⌃⌥⌘← / ⌃⌥⌘→**, ele anda a timeline com a mesma aceleração da roda, pelo cabo e pelo Bluetooth. Sem reprogramar, **Reprodução › Roda do controle pelo Bluetooth (apertar e girar)** usa o apertar e girar, que manda teclas de volume (pede a permissão Monitoramento de Entrada do macOS e, com o app na frente, não deixa o volume mudar). Para descobrir o que outro controle manda: `--registrar-entrada <arquivo>`.
+- **Projeto levado para outro Mac:** o projeto guarda o caminho de cada música; se ele não existir, o app procura a música pelo nome (e pelo mesmo tamanho) na pasta do projeto e nas subpastas. Basta levar o `.espetaculo` com uma pasta de músicas ao lado e salvar depois de abrir.
 - **Navegação que nunca mexe no som:** rolar, dar zoom, vista geral e "Acompanhar" (a vista segue a agulha, ligado ou desligado só por você).
 - **Importa sessões multitrack do Audition (`.sesx`)** e atualiza o projeto quando a sessão é editada de novo, com relatório do que foi transformado ou não é suportado. Veja a [matriz de compatibilidade](docs/SESX-compatibilidade.md).
 - **Escolha da saída de áudio** (interface, fone, HDMI), com aviso se ela desconectar.
@@ -34,11 +35,11 @@ A interface está em português do Brasil.
 
 ## Baixar
 
-Baixe o app pronto na página de [releases](https://github.com/Guilhermeartt/artt-cue/releases/latest) (Mac com Apple Silicon, macOS 15+). Na primeira vez, clique com o botão direito no app e escolha **Abrir**: ele tem assinatura ad hoc, sem notarização da Apple.
+Baixe o app pronto na página de [releases](https://github.com/Guilhermeartt/artt-cue/releases/latest): `macOS-arm64` para Mac com Apple Silicon e macOS 15 ou mais novo; `macOS13-universal` para macOS 13 (Ventura) ou mais novo, Intel ou Apple Silicon. Na primeira vez, clique com o botão direito no app e escolha **Abrir** (no macOS 15, Ajustes do Sistema › Privacidade e Segurança › Abrir Mesmo Assim): ele é assinado com um certificado próprio, sem notarização da Apple.
 
 ## Requisitos
 
-- macOS 15 ou mais recente.
+- macOS 15 ou mais recente (macOS 13 ou 14 com `./build_app.sh macos13`).
 - Toolchain do Swift 6 (as **Command Line Tools** bastam; o Xcode é opcional).
 
 ## Compilar e abrir
@@ -46,9 +47,13 @@ Baixe o app pronto na página de [releases](https://github.com/Guilhermeartt/art
 ```bash
 git clone https://github.com/Guilhermeartt/artt-cue.git
 cd artt-cue
-./build_app.sh                 # gera dist/ARTT Cue.app (assinatura ad hoc)
+./build_app.sh                 # gera dist/ARTT Cue.app (macOS 15 ou mais novo)
 open "dist/ARTT Cue.app"
 ```
+
+Para Macs com macOS 13 (Ventura) ou 14, `./build_app.sh macos13` gera `dist-macos13/ARTT Cue.app`, para Intel e Apple Silicon. É o mesmo app; só o motor de áudio troca o `Atomic` do macOS 15 por um equivalente próprio, e duas telas usam a forma antiga de recursos do macOS 14.
+
+Sem certificado, o app sai com assinatura ad hoc, e o macOS trata cada compilação como um app novo: permissões como Monitoramento de Entrada precisam ser dadas de novo. Com um certificado de assinatura de código no Keychain (pode ser próprio, criado no Acesso às Chaves) chamado "ARTT Cue (assinatura local)", ou outro nome em `ARTT_CUE_ASSINATURA`, o `build_app.sh` assina com ele e as permissões passam de uma versão para a outra.
 
 O `Package.swift` também abre direto no Xcode.
 
@@ -70,6 +75,7 @@ O toolchain sem Xcode não traz XCTest, então as verificações ficam num execu
 ```bash
 swift run -c release PlayerChecks                                # núcleo: tempo, ganho, mixer, SESX, troca de pista
 swift run -c release PlayerChecks --engine <projeto.espetaculo>  # motor real comparado ao mixer de referência
+swift run -c release PlayerChecks --relocar <projeto.espetaculo> # abre como o app (achando as músicas ao lado) e confere cada uma
 ```
 
 ## Atalhos principais
@@ -83,6 +89,7 @@ swift run -c release PlayerChecks --engine <projeto.espetaculo>  # motor real co
 | Botão **Tocar B** | Troca para a música da agulha B (só pela tela, de propósito) |
 | Esc | Limpa a agulha B ou a seleção |
 | ← → ↑ ↓, roda, pinça | Navegam a vista, nunca a reprodução |
+| ⌃⌥⌘← / ⌃⌥⌘→ | Andam a vista como a roda (giro de um controle reprogramado) |
 | ⌘L | Leva a vista até a agulha |
 | ⌥⌘P | Mostra / oculta o painel de andamento |
 | ⌥⌘N / ⌥⌘R | Nova anotação do roteiro na agulha / mostra ou oculta a faixa do roteiro |
@@ -121,6 +128,8 @@ Sugestões e correções são bem-vindas: abra uma *issue* ou um *pull request*.
 - Optional **progress panel** (⌥⌘P): current song ring and progress bar, countdown to the next cue, and the whole show as a coloured bar with time left and estimated end.
 - **Show script lane:** timed cues under the tracks (42 built-in situations such as standby, curtain, blackout, plus your own) that follow the timeline like subtitles; cues marked ⏸ stop the music right there and wait for the operator.
 - Imports and re-syncs **Adobe Audition multitrack sessions (`.sesx`)**, with a compatibility report.
+- **Portable projects:** when a song is not at its saved path (project copied to another Mac), it is found by name and size next to the project.
+- **External knob controllers:** wheel scrolls, ⌃←/⌃→ zoom, ⌃⌥⌘←/→ scroll like the wheel (for knobs reprogrammed to send them, since Bluetooth knobs such as the MINI_KEYBOARD have no mouse).
 - Lightweight: `AVAudioEngine` with a custom real-time mixer; about 3–8% CPU while playing on Apple Silicon.
 
-Download the app from [Releases](https://github.com/Guilhermeartt/artt-cue/releases/latest) (Apple Silicon, right-click › Open the first time), or build with `./build_app.sh` (Swift 6 Command Line Tools are enough; Xcode optional) on macOS 15+. The UI is in Brazilian Portuguese. Licensed under MIT.
+Download the app from [Releases](https://github.com/Guilhermeartt/artt-cue/releases/latest) (Apple Silicon on macOS 15+, or the universal build for macOS 13+; right-click › Open the first time), or build with `./build_app.sh` (Swift 6 Command Line Tools are enough; Xcode optional) on macOS 15+, `./build_app.sh macos13` for macOS 13–14. The UI is in Brazilian Portuguese. Licensed under MIT.

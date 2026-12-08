@@ -1,6 +1,8 @@
 import Foundation
 import AVFoundation
-import Synchronization
+#if !ARTT_MACOS13
+import Synchronization   // na versão para macOS 13, `Atomic` vem de AtomicShim.swift
+#endif
 
 // Motor de reprodução.
 //

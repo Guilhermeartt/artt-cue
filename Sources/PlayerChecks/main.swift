@@ -373,6 +373,19 @@ if let i = args.firstIndex(of: "--engine"), i + 1 < args.count {
     do { try engineCheck(projectURL: URL(fileURLWithPath: args[i + 1])) } catch { failures += 1; print("FALHA motor: \(error)") }
     args.removeSubrange(i...(i + 1))
 }
+// --relocar <projeto>: abre como o app abre (achando as músicas ao lado do projeto) e confere cada uma.
+if let i = args.firstIndex(of: "--relocar"), i + 1 < args.count {
+    let url = URL(fileURLWithPath: args[i + 1])
+    do {
+        let loaded = try ProjectStore.load(url)
+        let (p, found) = MediaRelocator.relocateMissing(loaded, near: url)
+        let issues = MediaCheck.verify(p, probe: probe)
+        print("relocar: \(p.media.count) mídias, \(found) achadas ao lado do projeto, \(issues.count) pendente(s)")
+        for issue in issues { print("  pendente: \(issue.text)") }
+        check(issues.isEmpty, "todas as mídias do projeto abrem")
+    } catch { failures += 1; print("FALHA relocar: \(error)") }
+    args.removeSubrange(i...(i + 1))
+}
 // Roteiro: anotações presas à música, leitura de projeto antigo e texto de importação.
 do {
     var p = makeSequenceProject(lengthsSec: [10, 8, 6], links: [(.cut, 0), (.pause, 3)])
@@ -563,6 +576,36 @@ do {
     check(slow.allSatisfy { $0 < 0 } && abs(slow[20] + 6.3) < 0.3, "giro devagar para a esquerda estabiliza em ~6,3 linhas")
     check(b.step(at: 20 * 0.06 + 0.2, sign: -1) == -0.1, "pausa de 0,2 s recomeça devagar")
     check(b.step(at: 20 * 0.06 + 0.23, sign: 1) == 0.1, "trocar o sentido recomeça devagar")
+}
+
+// Projeto levado para outro computador: as músicas são achadas ao lado do projeto
+do {
+    let fm = FileManager.default
+    let dir = fm.temporaryDirectory.appendingPathComponent("relocar-\(UUID().uuidString)")
+    let musicas = dir.appendingPathComponent("Músicas")
+    try! fm.createDirectory(at: musicas, withIntermediateDirectories: true)
+    try! Data(repeating: 1, count: 100).write(to: musicas.appendingPathComponent("01 Abertura.mp3"))
+    try! Data(repeating: 2, count: 50).write(to: musicas.appendingPathComponent("02 Valsa.mp3"))
+    try! Data(repeating: 3, count: 70).write(to: dir.appendingPathComponent("03 Final.mp3"))
+    let presente = musicas.appendingPathComponent("02 Valsa.mp3").path
+    var p = Project(name: "Levado", sampleRate: 48_000, mode: .sequence)
+    p.media = [
+        Media(path: "/Volumes/OutroDisco/show/01 Abertura.mp3", sampleRate: 48_000, channels: 2, frames: 10, fileSize: 100, modified: nil),
+        Media(path: presente, sampleRate: 48_000, channels: 2, frames: 10, fileSize: 50, modified: nil),
+        Media(path: "/Volumes/OutroDisco/show/03 Final.mp3", sampleRate: 48_000, channels: 2, frames: 10, fileSize: 70, modified: nil),
+        Media(path: "/Volumes/OutroDisco/show/04 Outra.mp3", sampleRate: 48_000, channels: 2, frames: 10, fileSize: 999, modified: nil),
+        // mesmo nome, tamanho diferente: não é a mesma música
+        Media(path: "/Volumes/OutroDisco/velho/01 Abertura.mp3", sampleRate: 48_000, channels: 2, frames: 10, fileSize: 123, modified: nil),
+    ]
+    let (r, found) = MediaRelocator.relocateMissing(p, near: dir.appendingPathComponent("Show.espetaculo"))
+    check(found == 2, "duas músicas achadas ao lado do projeto: \(found)")
+    let real = { (path: String) in URL(fileURLWithPath: path).resolvingSymlinksInPath().path } // /var → /private/var
+    check(real(r.media[0].path) == real(musicas.appendingPathComponent("01 Abertura.mp3").path), "achada na subpasta Músicas")
+    check(r.media[1].path == presente, "música presente não muda")
+    check(real(r.media[2].path) == real(dir.appendingPathComponent("03 Final.mp3").path), "achada na pasta do projeto")
+    check(r.media[3].path.hasPrefix("/Volumes/OutroDisco"), "música ausente continua pendente")
+    check(r.media[4].path.hasPrefix("/Volumes/OutroDisco"), "mesmo nome com outro tamanho não é aceito")
+    try? fm.removeItem(at: dir)
 }
 
 print("\n\(passes) verificação(ões) ok, \(failures) falha(s).")

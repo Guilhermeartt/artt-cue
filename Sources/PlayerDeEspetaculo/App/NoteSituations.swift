@@ -67,7 +67,7 @@ enum SituationMenu {
         let custom = p.noteTagList
         if !custom.isEmpty {
             out.append(.separator())
-            out.append(.sectionHeader(title: "Deste espetáculo"))
+            out.append(.sectionTitle("Deste espetáculo"))
             for t in custom {
                 let it = NSMenuItem.action(t.menuTitle) { pick(t.kind, t.id) }
                 it.image = swatch(t.kind)
@@ -206,7 +206,7 @@ private struct CustomTagRow: View {
                 .help("Apagar a situação (as anotações dela ficam com o tipo e o nome no texto)")
         }
         .onAppear { name = tag.name }
-        .onChange(of: tag.name) { _, n in name = n }
+        .onChangeValue(of: tag.name) { n in name = n }
         .onDisappear { commit() }
     }
 

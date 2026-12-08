@@ -492,12 +492,12 @@ struct NoteEditor: View {
             timeText = Timecode.format(p.seconds(t))
             if model.focusNoteText == note.id { focusText() }
         }
-        .onChange(of: note) { _, n in
+        .onChangeValue(of: note) { n in
             if !textFocused { text = n.text }
             timeText = Timecode.format(model.project.seconds(model.project.time(of: n)))
         }
-        .onChange(of: model.focusNoteText) { _, id in if id == note.id { focusText() } }
-        .onChange(of: textFocused) { _, f in if !f { commitText() } }
+        .onChangeValue(of: model.focusNoteText) { id in if id == note.id { focusText() } }
+        .onChangeValue(of: textFocused) { f in if !f { commitText() } }
         .onDisappear { commitText() }
     }
 
@@ -976,7 +976,8 @@ struct ShortcutsSheet: View {
             ("⌘0", "Ver tudo e ajustar a altura das trilhas"),
             ("⌥⌘P", "Mostrar ou ocultar o painel de andamento (barra da direita)"),
             ("⌘Espaço · apertar o botão giratório", "Ver tudo (no app, o Spotlight fica desligado)"),
-            ("Apertar e girar o botão giratório pelo Bluetooth", "Anda a vista como a roda no cabo (opção em Reprodução; no app, não muda o volume). Girar sem apertar não chega pelo Bluetooth"),
+            ("Girar a roda de cima do controle · ⌃⌥⌘← / ⌃⌥⌘→", "Anda a vista, pelo cabo e pelo Bluetooth (com a roda reprogramada para mandar essas teclas)"),
+            ("Apertar e girar a roda de cima", "Volume do Mac; com a opção de Reprodução ligada, anda a vista pelo Bluetooth"),
             ("⌥⌘= / ⌥⌘−", "Trilhas mais altas / mais baixas"),
             ("Vista geral (faixa de baixo)", "Clique ou arraste para levar a vista até lá"),
             ("Duplo clique na barra do nome ou na música", "Enquadra o clipe ou a música"),

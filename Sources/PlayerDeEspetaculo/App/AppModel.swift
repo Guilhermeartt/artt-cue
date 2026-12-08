@@ -466,6 +466,7 @@ final class AppModel: ObservableObject {
                 case .keyUp: return EventBox(event: self.handleControlArrowUp(e))
                 default:
                     if e.keyCode == 59 || e.keyCode == 62, e.modifierFlags.contains(.control) { self.lastControlDown = e.timestamp }
+                    self.noteChord(e)
                     self.handleLoneCommand(e)
                     return EventBox(event: e)
                 }
@@ -479,6 +480,21 @@ final class AppModel: ObservableObject {
     /// Se o aperto chegar (⌃← / ⌃→ de verdade), o zoom já foi feito em handleKey e o soltar é ignorado.
     private var lastControlDown: TimeInterval = -1
     private var arrowDownSeen: Set<UInt16> = []
+    /// Modificadores apertados juntos no último instante (o controle aperta ⌃⌥⌘ de uma vez).
+    /// Com ⌥⌘ junto do ⌃, a seta solta sem aperto é o giro da roda de cima, não o zoom.
+    private var chordMods: NSEvent.ModifierFlags = []
+    private var chordTime: TimeInterval = -1
+    private var chordOpen = false
+
+    private func noteChord(_ event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        // Todos soltos: o acorde fecha, mas fica lembrado para a seta que solta logo depois.
+        guard !mods.isEmpty else { chordOpen = false; return }
+        if !chordOpen || event.timestamp - chordTime > 0.25 { chordMods = [] } // novo acorde
+        chordOpen = true
+        chordMods.formUnion(mods)
+        chordTime = event.timestamp
+    }
 
     /// Aperto do botão giratório do mesmo controle: manda só ⌘, apertado e solto em poucos
     /// milissegundos, sem outra tecla no meio. Vira "Ver tudo" (a timeline inteira na tela).
@@ -511,6 +527,13 @@ final class AppModel: ObservableObject {
         guard NSApp.modalWindow == nil, let w = event.window ?? NSApp.keyWindow, w === timeline?.window,
               w.attachedSheet == nil, !(w.firstResponder is NSText) else { return event }
         lastControlDown = -1
+        if chordMods.isSuperset(of: [.option, .command]), event.timestamp - chordTime < 0.25 {
+            // ⌃⌥⌘ + seta com o aperto retido pelo sistema: giro da roda de cima → anda a vista.
+            chordMods = []
+            InputLog.note("controle: ⌃⌥⌘\(key == 124 ? "→" : "←") (só o soltar) → anda a vista")
+            controllerClick(right: key == 124)
+            return nil
+        }
         InputLog.note("controle: ⌃\(key == 124 ? "→" : "←") → zoom")
         timeline?.zoom(by: key == 124 ? 1.25 : 0.8)
         return nil
@@ -524,6 +547,13 @@ final class AppModel: ObservableObject {
         if (key == ControllerRemap.rightKey || key == ControllerRemap.leftKey) && mods.isEmpty {
             // Só aparecem se o remapeamento um dia entregar F18/F17; a leitura direta já anda a vista.
             if !ControllerHID.shared.isRunning, !event.isARepeat { controllerClick(right: key == ControllerRemap.rightKey) }
+            return nil
+        }
+        if (key == 123 || key == 124) && mods == [.control, .option, .command] {
+            // ⌃⌥⌘← / ⌃⌥⌘→: o giro da roda de cima do controle, reprogramado para teclas (o giro de
+            // fábrica é roda de mouse, que o Bluetooth não leva). Anda a vista como a roda no cabo.
+            arrowDownSeen.insert(key) // o soltar desta seta não é o "⌃ + seta" do zoom
+            controllerClick(right: key == 124)
             return nil
         }
         // Teclas do transporte: espaço, ⌥/⌘ ← → (agulha B), Esc (limpar B).
@@ -805,12 +835,23 @@ final class AppModel: ObservableObject {
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            let p = try ProjectStore.load(url)
-            setProject(p, url: url)
+            setProject(try loadProject(url), url: url)
             dirty = false
         } catch {
             presentError("Não foi possível abrir o projeto.", error)
         }
+    }
+
+    /// Lê o projeto e, se ele veio de outro computador, acha as músicas que estão ao lado dele
+    /// (na pasta do projeto ou numa subpasta, como "Músicas"). Os caminhos novos ficam
+    /// gravados na próxima vez que o projeto for salvo.
+    private func loadProject(_ url: URL) throws -> Project {
+        let (p, found) = MediaRelocator.relocateMissing(try ProjectStore.load(url), near: url)
+        if found > 0 {
+            let n = found == 1 ? "1 música encontrada" : "\(found) músicas encontradas"
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.say("\(n) ao lado do projeto.") } }
+        }
+        return p
     }
 
     /// Abre um projeto (.espetaculo) ou importa uma sessão (.sesx) por caminho
@@ -832,7 +873,7 @@ final class AppModel: ObservableObject {
             }
         default:
             do {
-                setProject(try ProjectStore.load(url), url: url)
+                setProject(try loadProject(url), url: url)
                 dirty = false
             } catch {
                 presentError("Não foi possível abrir o projeto.", error)
