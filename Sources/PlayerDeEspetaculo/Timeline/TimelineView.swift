@@ -698,6 +698,7 @@ final class TimelineNSView: NSView {
         NSRect(x: r.minX, y: r.minY, width: r.width, height: titleHeight).fill()
         var title = c.name
         if let s = p.song(containing: c.id), s.name != c.name { title = "\(s.name) — \(c.name)" }
+        if p.song(containing: c.id)?.queuedAt != nil { title = "↻ FILA  " + title }
         let visibleX = max(r.minX, headerWidth) + 6
         text("\(title)  ·  \(c.color.name)", at: NSPoint(x: visibleX, y: r.minY + 2), size: 11, weight: .semibold, color: .white)
         if !c.overrides.isEmpty && c.origin != nil && r.width > 260 {
@@ -1131,8 +1132,23 @@ final class TimelineNSView: NSView {
     /// Botão direito (ou ⌃ clique) na faixa do roteiro: na etiqueta, troca a situação ou apaga;
     /// no vazio, cria uma anotação ali já com a situação.
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard let m = model, notesHeight > 0 else { return nil }
+        guard let m = model else { return nil }
         let p = convert(event.locationInWindow, from: nil)
+        // Botão direito num clipe: fila ao vivo.
+        if let (c, _) = clipAt(p), let s = m.project.song(containing: c.id) {
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            menu.addItem(.label((s.queuedAt != nil ? "↻ " : "") + s.name))
+            menu.addItem(.separator())
+            menu.addItem(.action("Tocar a seguir (fila)") { m.queueSong(s.id) })
+            if s.queuedAt != nil { menu.addItem(.action("Tirar da fila") { m.unqueueSong(s.id) }) }
+            menu.addItem(.separator())
+            menu.addItem(.action("Agulha B no início") {
+                m.setCue(seconds: m.project.seconds(m.songSpans.first { $0.songID == s.id }?.start ?? c.start))
+            })
+            return menu
+        }
+        guard notesHeight > 0 else { return nil }
         guard p.y >= notesTop, p.y < overviewTop, p.x >= headerWidth else { return nil }
         let proj = m.project
         if let hit = noteRects.reversed().first(where: { $0.1.contains(p) }), let n = m.note(hit.0) {

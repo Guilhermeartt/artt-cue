@@ -22,6 +22,8 @@ O nome vem de *cue*, a deixa do teatro: o sinal combinado para a próxima músic
 - **Transições entre músicas:** corte seco, crossfade (potência constante e outras curvas) e pausa temporizada.
 - **Volume no tempo:** pontos de volume por clipe, ganho base e fades de entrada e saída.
 - **Agulha A e agulha B:** a régua move a reprodução (A); clicar nas faixas, ou ⌥→ / ⌥←, prepara a agulha B na próxima música sem mexer no som. O botão **Tocar B** corta a música atual na hora (rampa de 5 ms, sem estalo) e toca só a música de B.
+- **Fila ao vivo ("Tocar a seguir", ⌥⌘F):** durante o espetáculo, a música escolhida entra logo depois da que está tocando, como uma nova referência ao mesmo arquivo (nada é copiado); as seguintes andam para frente na timeline e a reprodução segue para frente, sem corte. Marcada ↻ FILA; dá para tirar da fila ou voltar à ordem desenhada. Ao salvar, o app pergunta se grava a ordem desenhada ou a ordem que tocou.
+- **Retrato da execução** (Arquivo › Salvar execução…, ⌥⌘S): grava a timeline como tocou e, ao lado, um `.txt` (abre em planilha) com a hora de cada música, o trecho tocado, como entrou (ordem, fila, salto) e por que parou, sem mexer no projeto aberto.
 - **Painel de andamento** (barra da direita, liga e desliga com ⌥⌘P): música atual com anel de porcentagem, decorrido e quanto falta, barra até a metade e o fim; contagem até a próxima música com a transição; o espetáculo inteiro em barra colorida por música, com quanto falta para terminar e a hora prevista do fim. Cada quadro pode ser ligado ou desligado.
 - **Roteiro do espetáculo** (faixa embaixo das trilhas, ⌥⌘R): anotações no tempo que seguem a timeline como legenda — a atual e a próxima com contagem, também no painel. Cada anotação tem uma **situação** (42 prontas, como Deixa, Posiciona a música, Música direto, Fecha a cortina, Blecaute, 3º sinal; ou as criadas para o espetáculo) e um texto livre, e acompanha a música em que cai. As marcadas com ⏸ (Deixa, Fecha a cortina, Intervalo…) **param a música ali e esperam o operador** — espaço continua; cada anotação pode mudar isso, e Roteiro › Respeitar as paradas liga ou desliga todas. Cria com o botão direito na faixa, duplo clique ou ⌥⌘N, ajusta arrastando, e o roteiro inteiro entra e sai como texto (menu Roteiro).
 - **Controle de navegação externo** (botão giratório Bluetooth): a roda comum anda a timeline na horizontal quando as trilhas cabem na tela; ⌃← / ⌃→ dão zoom; o aperto (⌘ sozinho ou ⌘Espaço) mostra a timeline inteira. Enquanto o app está na frente, o atalho do Spotlight fica desligado e volta ao sair. Pelo Bluetooth, controles como o MINI_KEYBOARD não têm mouse e o giro de fábrica (roda de mouse) não chega ao Mac: reprogramado no próprio controle para **⌃⌥⌘← / ⌃⌥⌘→**, ele anda a timeline com a mesma aceleração da roda, pelo cabo e pelo Bluetooth. Sem reprogramar, **Reprodução › Roda do controle pelo Bluetooth (apertar e girar)** usa o apertar e girar, que manda teclas de volume (pede a permissão Monitoramento de Entrada do macOS e, com o app na frente, não deixa o volume mudar). Para descobrir o que outro controle manda: `--registrar-entrada <arquivo>`.
@@ -91,6 +93,8 @@ swift run -c release PlayerChecks --relocar <projeto.espetaculo> # abre como o a
 | ← → ↑ ↓, roda, pinça | Navegam a vista, nunca a reprodução |
 | ⌃⌥⌘← / ⌃⌥⌘→ | Andam a vista como a roda (giro de um controle reprogramado) |
 | ⌘L | Leva a vista até a agulha |
+| ⌥⌘F | Tocar a seguir: põe a música selecionada na fila, depois da que toca |
+| ⌥⌘S | Salvar execução (timeline como tocou + registro com as horas) |
 | ⌥⌘P | Mostra / oculta o painel de andamento |
 | ⌥⌘N / ⌥⌘R | Nova anotação do roteiro na agulha / mostra ou oculta a faixa do roteiro |
 | ⌘I / ⇧⌘U | Importar / atualizar do Audition |
@@ -108,7 +112,7 @@ swift run -c release PlayerChecks --relocar <projeto.espetaculo> # abre como o a
 
 ## Estado
 
-Versão 0.4, em uso de ensaio. Ainda não suporta pan, automação de volume de trilha, time stretch, efeitos e mídia com mais de dois canais. Na importação, esses itens são avisados e ignorados.
+Versão 0.5, em uso de ensaio. Ainda não suporta pan, automação de volume de trilha, time stretch, efeitos e mídia com mais de dois canais. Na importação, esses itens são avisados e ignorados.
 
 Sugestões e correções são bem-vindas: abra uma *issue* ou um *pull request*.
 
@@ -125,6 +129,7 @@ Sugestões e correções são bem-vindas: abra uma *issue* ou um *pull request*.
 
 - Waveform timeline with coloured, named songs; cuts, crossfades and timed pauses; per-clip volume points and fades.
 - **DJ-style A/B needles:** park needle B on the next song (click the tracks or press ⌥→), then hit **Tocar B** ("Play B") to cut to it instantly. Only B's song is heard.
+- **Live queue ("play next", ⌥⌘F):** mid-show, a song is slotted right after the one playing as a new reference to the same file; later songs move forward and playback keeps going with no cut. **Save performance** (⌥⌘S) writes the timeline as played plus a `.txt` log with times.
 - Optional **progress panel** (⌥⌘P): current song ring and progress bar, countdown to the next cue, and the whole show as a coloured bar with time left and estimated end.
 - **Show script lane:** timed cues under the tracks (42 built-in situations such as standby, curtain, blackout, plus your own) that follow the timeline like subtitles; cues marked ⏸ stop the music right there and wait for the operator.
 - Imports and re-syncs **Adobe Audition multitrack sessions (`.sesx`)**, with a compatibility report.

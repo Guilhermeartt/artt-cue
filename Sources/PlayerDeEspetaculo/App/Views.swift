@@ -264,6 +264,13 @@ struct SongListPanel: View {
                             Text("\(i + 1)").font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).frame(width: 18, alignment: .trailing)
                             RoundedRectangle(cornerRadius: 2).fill(s.color.swiftUI).frame(width: 10, height: 10)
                             Text(s.name).lineLimit(1)
+                            if s.queuedAt != nil {
+                                Text("↻ FILA").font(.system(size: 9, weight: .bold))
+                                    .padding(.horizontal, 4).padding(.vertical, 1)
+                                    .background(RoundedRectangle(cornerRadius: 3).fill(Color.yellow.opacity(0.85)))
+                                    .foregroundStyle(.black)
+                                    .help("Entrou pela fila nesta execução (referência à mesma música)")
+                            }
                             Spacer(minLength: 4)
                             Text(startText(s)).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
                         }
@@ -272,6 +279,11 @@ struct SongListPanel: View {
                         .onTapGesture { model.selectSong(s.id) }
                         .help("Clique: seleciona e mostra · duplo clique: enquadra a música (a reprodução não muda)")
                         .contextMenu {
+                            Button("Tocar a seguir (fila)") { model.queueSong(s.id) }
+                            if s.queuedAt != nil {
+                                Button("Tirar da fila") { model.unqueueSong(s.id) }
+                            }
+                            Divider()
                             Button("Mostrar na timeline") { model.frameSong(s.id) }
                             Button("Renomear…") { model.promptRenameSong(s.id) }
                             Menu("Cor") {
@@ -963,6 +975,8 @@ struct ShortcutsSheet: View {
             ("⌥← ou ⌘←", "Agulha B na música anterior"),
             ("Clique ou arraste nas faixas", "Põe a agulha B ali (ímã nos inícios e no fim, ⌥ livre); não mexe no som"),
             ("Botão “Tocar B” (só na tela)", "Corta a música atual na hora e toca só a música da agulha B"),
+            ("⌥⌘F", "Tocar a seguir (fila): a música selecionada entra depois da que toca, como referência ao mesmo arquivo; as seguintes andam para frente e a agulha segue"),
+            ("⌥⌘S", "Salvar execução: a timeline como tocou e o registro com as horas (.txt)"),
             ("Esc", "Limpa a agulha B (sem seleção ativa)"),
         ]),
         ("Vista (nunca muda a reprodução)", [

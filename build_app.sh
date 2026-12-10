@@ -50,11 +50,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>org.arttbold.player-de-espetaculo</string>
   <key>CFBundleExecutable</key><string>PlayerDeEspetaculo</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.4.4</string>
+  <key>CFBundleShortVersionString</key><string>0.5.0</string>
 <key>CFBundleDevelopmentRegion</key><string>pt-BR</string>
 <key>CFBundleLocalizations</key><array><string>pt-BR</string></array>
 <key>CFBundleAllowMixedLocalizations</key><true/>
-  <key>CFBundleVersion</key><string>7</string>
+  <key>CFBundleVersion</key><string>8</string>
   <key>LSMinimumSystemVersion</key><string>${MINOS}</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>LSApplicationCategoryType</key><string>public.app-category.music</string>

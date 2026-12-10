@@ -93,6 +93,7 @@ struct PlayerApp: App {
             CommandGroup(replacing: .saveItem) {
                 Button("Salvar") { model.save() }.keyboardShortcut("s")
                 Button("Salvar como…") { model.saveAs() }.keyboardShortcut("s", modifiers: [.command, .shift])
+                Button("Salvar execução…") { model.saveExecution() }.keyboardShortcut("s", modifiers: [.command, .option])
             }
             CommandGroup(replacing: .undoRedo) {
                 Button("Desfazer") { model.undoCommand() }.keyboardShortcut("z")
@@ -127,6 +128,15 @@ struct PlayerApp: App {
                 Button("Agulha B: música anterior (⌥← ou ⌘←)") { model.moveCue(forward: false) }
                 Button("Agulha B: próxima música (⌥→ ou ⌘→)") { model.moveCue(forward: true) }
                 Button("Limpar agulha B (Esc)") { model.clearCue() }.disabled(model.cue == nil)
+                Divider()
+                Button("Tocar a seguir (fila)") { model.queueSong() }.keyboardShortcut("f", modifiers: [.command, .option])
+                    .disabled(model.selectedSongID == nil)
+                Button("Tirar da fila") { model.unqueueSong() }
+                    .disabled(model.selectedSongID.flatMap { model.project.song($0)?.queuedAt } == nil)
+                Button("Voltar à ordem desenhada") { model.restoreDesignedOrder() }
+                    .disabled(!model.project.songs.contains { $0.queuedAt != nil })
+                Button("Limpar registro da execução") { model.clearExecutionCommand() }
+                    .disabled(model.executionCount == 0)
             }
             CommandMenu("Roteiro") {
                 Button("Nova anotação na agulha") { model.addNoteAtPlayhead() }.keyboardShortcut("n", modifiers: [.command, .option])

@@ -366,6 +366,43 @@ func engineCheck(projectURL: URL) throws {
         check(eng.heldAt == nil && eng.isPlayRequested && eng.position > h2, "sem paradas, passa direto")
         eng.pause()
     }
+
+    // 5. Fila ao vivo: a música 3 entra depois da 1 com a 1 tocando; o motor troca o plano sem parar
+    //    e o som segue igual à referência do projeto novo (antes e depois do encaixe).
+    _ = try render(8192)
+    if seq.count >= 3 {
+        let sr = Int64(p.sampleRate)
+        eng.setHolds([])
+        let t0 = seq[0].end - 6 * sr
+        eng.seek(to: t0)
+        eng.play()
+        let first = try render(24 * Int(chunk)) // blocos inteiros: o render não descarta nada antes do encaixe
+        var q = p
+        LiveQueue.insert(&q, song: p.songs[2].id, at: eng.position)
+        eng.install(project: q)
+        let rest = try render(Int(10 * sr))
+        let plan2 = MixPlan(project: q)
+        let data2 = try plan2.entries.map { e -> [Float] in
+            try decodeLeft(url: q.media(e.mediaID)!.url, sourceIn: e.sourceIn, length: e.length, rate: q.sampleRate)
+        }
+        let ref2 = Mixer.renderOffline(plan: plan2, reader: MemoryClipReader(data: data2), from: t0, frames: first.count + rest.count).left
+        let got = first + rest
+        var d5: Float = 0, at5 = 0
+        for i in (ramp + 64)..<got.count where abs(got[i] - ref2[i]) > d5 { d5 = abs(got[i] - ref2[i]); at5 = i }
+        print(String(format: "fila no motor: diferença máxima %.2e (em %.3f s depois do salto)", d5, Double(at5) / p.sampleRate))
+        if d5 >= 1e-4 {
+            print("  t0=\(t0) fimM1=\(seq[0].end) insert@\(Int64(first.count) + t0) spans=\(LiveQueue.spans(q).map { "\(q.song($0.songID)!.name)@\($0.start)-\($0.end)" })")
+            for k in stride(from: max(0, at5 - 3), to: at5 + 4, by: 1) { print("  i=\(k) motor \(got[k]) ref \(ref2[k])") }
+            let firstBad = (ramp + 64..<got.count).first { abs(got[$0] - ref2[$0]) > 1e-4 } ?? -1
+            print("  primeira diferença em \(Double(firstBad) / p.sampleRate) s; motor nulo de lá por \((firstBad..<min(got.count, firstBad + 200000)).prefix { got[$0] == 0 }.count) amostras")
+            print("  links: \(p.links.map { "\($0.kind)/\($0.duration)" }), mídias=\(q.media.count), entradas plano2=\(plan2.entries.count)")
+        }
+        check(d5 < 1e-4, "fila no motor: troca de plano tocando, sem corte, e a música pedida entra no fim da atual (\(d5))")
+        let qStart = LiveQueue.spans(q).first { q.song($0.songID)?.queuedAt != nil }!.start
+        check(qStart == seq[0].end || p.link(from: p.songs[0].id)?.kind != .cut, "fila no motor: entra onde a 2ª entraria")
+        check(got[Int(qStart - t0) + 4800] != 0, "fila no motor: a música pedida soa")
+        eng.pause()
+    }
 }
 
 var args = Array(CommandLine.arguments.dropFirst())
@@ -386,6 +423,78 @@ if let i = args.firstIndex(of: "--relocar"), i + 1 < args.count {
     } catch { failures += 1; print("FALHA relocar: \(error)") }
     args.removeSubrange(i...(i + 1))
 }
+// Fila ao vivo ("Tocar a seguir"): referência encaixada depois da que toca; a agulha segue para frente.
+do {
+    func signal(_ seed: Int, _ n: Int64) -> [Float] { (0..<Int(n)).map { Float(sin(Double($0 + seed * 977) * 0.0137)) * 0.5 } }
+    /// Leitor que entrega a mídia de cada entrada do plano (a mesma mídia para a original e a referência).
+    func reader(_ p: Project, _ plan: MixPlan) -> MemoryClipReader {
+        MemoryClipReader(data: plan.entries.map { e in
+            let mi = p.media.firstIndex { $0.id == e.mediaID } ?? 0
+            return Array(signal(mi, p.media[mi].frames)[Int(e.sourceIn)...])
+        })
+    }
+    func starts(_ p: Project) -> [String] {
+        LiveQueue.spans(p).map { sp in "\(p.song(sp.songID)!.queuedAt != nil ? "↻" : "")\(p.song(sp.songID)!.name)@\(sp.start)" }
+    }
+    // M0 0–10, M1 10–18, M2 16–22 (crossfade 2), pausa 3, M3 25–30
+    let original = makeSequenceProject(lengthsSec: [10, 8, 6, 5], links: [(.cut, 0), (.crossfade, 2), (.pause, 3)])
+    var p = original
+    let q1 = LiveQueue.insert(&p, song: original.songs[2].id, at: 5_000)
+    check(q1 != nil && p.songs.map(\.name) == ["M0", "M2", "M1", "M2", "M3"], "fila: a música entra logo depois da que toca")
+    check(starts(p) == ["M0@0", "↻M2@10000", "M1@16000", "M2@22000", "M3@31000"], "fila: as seguintes andam para frente (\(starts(p)))")
+    let qClip = p.song(q1!)!.clipIDs.first.flatMap { p.clip($0) }
+    let srcClip = p.clip(original.songs[2].clipIDs[0])
+    check(qClip?.mediaID == original.songs[2].clipIDs.first.flatMap { original.clip($0)?.mediaID } && p.media.count == original.media.count,
+          "fila: referência ao mesmo arquivo, sem mídia nova")
+    check(qClip?.fadeIn == Fade.none && qClip?.fadeOut == Fade.none && srcClip?.fadeIn.length == 2_000,
+          "fila: a referência entra com a transição da música anterior (corte), a original mantém o crossfade")
+    check(p.clip(original.songs[0].clipIDs[0]) == original.clip(original.songs[0].clipIDs[0]), "fila: a música que toca não muda")
+    // O som antes do encaixe é idêntico; depois, toca a referência.
+    let planA = MixPlan(project: original), planB = MixPlan(project: p)
+    let before = Mixer.renderOffline(plan: planA, reader: reader(original, planA), from: 0, frames: 10_000)
+    let after = Mixer.renderOffline(plan: planB, reader: reader(p, planB), from: 0, frames: 16_000)
+    check(Array(after.left[0..<10_000]) == before.left, "fila: até o encaixe o som é o mesmo (amostra a amostra)")
+    let m2 = original.media.firstIndex { $0.id == srcClip?.mediaID }!
+    check(Array(after.left[10_000..<16_000]) == Array(signal(m2, 6_000)), "fila: depois do encaixe toca a música pedida")
+    // Segunda pedida antes de a primeira começar: entra depois dela (ordem da fila).
+    let q2 = LiveQueue.insert(&p, song: original.songs[3].id, at: 6_000)
+    check(p.songs.map(\.name) == ["M0", "M2", "M3", "M1", "M2", "M3"], "fila: a segunda pedida entra depois da primeira")
+    check(LiveQueue.anchor(p, at: 12_000) == q2, "fila: com a 1ª pedida tocando e a 2ª esperando, a próxima entra depois da 2ª")
+    check(LiveQueue.anchor(p, at: 17_000) == q2, "fila: com a 2ª pedida tocando, a próxima entra depois dela")
+    // Tirar da fila devolve a ordem desenhada exatamente.
+    check(LiveQueue.designed(p) == original, "fila: voltar à ordem desenhada devolve o projeto igual")
+    let rt = try ProjectStore.decode(ProjectStore.encode(p))
+    check(rt.songs.filter { $0.queuedAt != nil }.count == 2, "fila: a marca da fila grava e lê")
+    check(!LiveQueue.adoptingQueue(p).songs.contains { $0.queuedAt != nil }, "fila: salvar com a fila torna a ordem tocada a desenhada")
+    // No meio do crossfade M1→M2 (17 s), a M2 já entrou: a pedida vem depois dela.
+    var x = original
+    LiveQueue.insert(&x, song: original.songs[0].id, at: 17_000)
+    check(x.songs.map(\.name) == ["M0", "M1", "M2", "M0", "M3"], "fila: no crossfade, entra depois da música que já entrou")
+    // Sessão importada: posições preservadas; as seguintes andam o tamanho da pedida.
+    var imp = Project(name: "imp", sampleRate: sr, mode: .imported)
+    imp.tracks = [Track(name: "1"), Track(name: "2")]
+    for (i, (a, b)) in [(0, 10_000), (12_000, 20_000), (19_000, 25_000)].enumerated() {
+        let m = Media(path: "/tmp/i\(i).wav", sampleRate: sr, channels: 1, frames: Int64(b - a), fileSize: 0, modified: nil)
+        imp.media.append(m)
+        let c = Clip(name: "I\(i)", trackID: imp.tracks[i % 2].id, mediaID: m.id, start: Int64(a), length: Int64(b - a), sourceIn: 0, color: .verde)
+        imp.clips.append(c)
+        imp.songs.append(Song(name: "I\(i)", color: .verde, clipIDs: [c.id]))
+    }
+    var y = imp
+    LiveQueue.insert(&y, song: imp.songs[2].id, at: 5_000)
+    check(starts(y) == ["I0@0", "↻I2@12000", "I1@20000", "I2@27000"], "fila importada: entra no lugar da próxima e o intervalo se mantém (\(starts(y)))")
+    check(LiveQueue.designed(y) == imp, "fila importada: tirar devolve as posições")
+    var z = imp
+    LiveQueue.insert(&z, song: imp.songs[0].id, at: 13_000)
+    check(starts(z) == ["I0@0", "I1@12000", "↻I0@20000", "I2@30000"], "fila importada: com sobreposição, entra quando a atual acaba (\(starts(z)))")
+    check(LiveQueue.designed(z) == imp, "fila importada: tirar devolve as posições (sobreposição)")
+    // Registro da execução em texto.
+    var e = ExecutionEntry(song: "M2", number: 3, queued: true, entry: .queue, wallStart: Date(timeIntervalSince1970: 0), from: 0)
+    e.wallEnd = Date(timeIntervalSince1970: 6); e.to = 6
+    let txt = ExecutionReport.text(project: p, entries: [e])
+    check(txt.contains("↻ M2") && txt.contains("fila") && txt.contains("Ordem final na timeline"), "registro da execução em texto")
+}
+
 // Roteiro: anotações presas à música, leitura de projeto antigo e texto de importação.
 do {
     var p = makeSequenceProject(lengthsSec: [10, 8, 6], links: [(.cut, 0), (.pause, 3)])

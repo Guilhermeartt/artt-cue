@@ -215,6 +215,12 @@ public struct Song: Codable, Equatable, Identifiable, Sendable {
     public var color: ClipColor
     /// Clipes que compõem a música, associados explicitamente.
     public var clipIDs: [UUID]
+    /// Entrou pela fila durante a execução ("Tocar a seguir"): referência a uma música do
+    /// espetáculo encaixada depois da que tocava. Nil nas músicas da ordem desenhada.
+    public var queuedAt: Date?
+    /// Sessão importada: quanto as músicas seguintes andaram para frente quando esta entrou
+    /// pela fila (para tirá-la e voltar tudo ao lugar).
+    public var queueShift: SampleTime?
 
     public init(name: String, color: ClipColor, clipIDs: [UUID]) {
         self.name = name

@@ -127,9 +127,20 @@ final class AppModel: ObservableObject {
     private var messageTask: DispatchWorkItem?
     private var lastActive: [UUID] = []
     /// Clipes mudos pela última troca de pista (para o "tocando agora" não citar a música cortada).
-    private var silencedNow: Set<UUID> = []
+    private(set) var silencedNow: Set<UUID> = []
     /// Inícios das músicas (ou clipes) em ordem, para "a seguir" no transporte.
     private var upcoming: [(start: Int64, name: String, songID: UUID?)] = []
+    /// Extensão de cada música (para saber qual toca e encaixar a fila).
+    private(set) var songSpans: [LiveQueue.Span] = []
+
+    // Registro da execução (o que tocou, na ordem, com as horas). Só da sessão; sai em "Salvar execução…".
+    var execution: [ExecutionEntry] = []
+    @Published var executionCount = 0
+    var execOpen = false
+    var execSong: UUID?
+    var execNext: ExecutionEntry.Entry = .order
+    var execBreak = false
+    var execQuietUntil = Date.distantPast
 
     init() {
         project = Project(name: "Sem título", sampleRate: 48_000, mode: .sequence)
@@ -214,6 +225,7 @@ final class AppModel: ObservableObject {
         let t = project.samples(max(0, s))
         engine.seek(to: t, silencing: clipIDs)
         silencedNow = clipIDs
+        noteJump()
         lastActive = []
         clock.position = min(t, project.duration)
         clock.publishLive()
@@ -345,6 +357,7 @@ final class AppModel: ObservableObject {
         clock.peakR = nr
         if clock.clipped != c { clock.clipped = c }
         updateNowPlaying(pos)
+        recordExecution(pos)
         let n = nextText(pos)
         clock.next = n
         clock.publishLive()
@@ -373,9 +386,12 @@ final class AppModel: ObservableObject {
     }
 
     private func rebuildUpcoming() {
+        songSpans = LiveQueue.spans(project)
         if !project.songs.isEmpty {
             upcoming = project.songs.compactMap { s in
-                s.clipIDs.compactMap { project.clip($0)?.start }.min().map { (start: $0, name: s.name, songID: Optional(s.id)) }
+                s.clipIDs.compactMap { project.clip($0)?.start }.min().map {
+                    (start: $0, name: s.queuedAt != nil ? "↻ \(s.name)" : s.name, songID: Optional(s.id))
+                }
             }.sorted { $0.start < $1.start }
         } else {
             var seen = Set<Int64>()
@@ -785,6 +801,7 @@ final class AppModel: ObservableObject {
         clock.position = 0
         clock.publishLive()
         cue = nil
+        clearExecution()
         projectChanged()
         verifyMedia()
         timeline?.zoomToFit()
@@ -884,12 +901,28 @@ final class AppModel: ObservableObject {
     @discardableResult
     func save() -> Bool {
         guard let url = fileURL else { return saveAs() }
+        var toSave = project
+        var keepOnScreen = false
+        let queued = LiveQueue.queued(project)
+        if !queued.isEmpty {
+            switch askSaveWithQueue(count: queued.count) {
+            case .designed: toSave = LiveQueue.designed(project); keepOnScreen = true
+            case .withQueue: toSave = LiveQueue.adoptingQueue(project)
+            case .cancel: return false
+            }
+        }
         do {
-            let saved = try ProjectStore.save(project, to: url)
-            project = saved
+            let saved = try ProjectStore.save(toSave, to: url)
+            if keepOnScreen {
+                // A fila continua na tela (a execução segue); o arquivo guarda a ordem desenhada.
+                project.revision = saved.revision
+                say("Ordem desenhada salva (revisão \(saved.revision)). A fila continua na tela; para guardar como tocou, use Arquivo › Salvar execução…", seconds: 8)
+            } else {
+                project = saved
+                say("Projeto salvo (revisão \(saved.revision)).")
+            }
             dirty = false
             noteRecent(url)
-            say("Projeto salvo (revisão \(saved.revision)).")
             return true
         } catch {
             presentError("Não foi possível salvar.", error)

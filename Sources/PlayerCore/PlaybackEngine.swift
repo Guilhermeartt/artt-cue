@@ -548,7 +548,8 @@ public final class PlaybackEngine {
         var used: [String: ClipStream] = [:]
         let streams: [ClipStream?] = plan.entries.map { e in
             guard let m = project.media(e.mediaID), m.frames > 0 else { return nil }
-            let key = "\(m.path)|\(e.sourceIn)|\(e.length)|\(project.sampleRate)|\(m.modified?.timeIntervalSince1970 ?? 0)"
+            // Um fluxo por clipe: a mesma música duas vezes na timeline (fila) não divide os blocos.
+            let key = "\(e.clipID)|\(m.path)|\(e.sourceIn)|\(e.length)|\(project.sampleRate)|\(m.modified?.timeIntervalSince1970 ?? 0)"
             let s = streamCache[key] ?? ClipStream(key: key, url: m.url, length: e.length, sourceIn: e.sourceIn,
                                                    timelineRate: project.sampleRate, mediaRate: m.sampleRate)
             used[key] = s
