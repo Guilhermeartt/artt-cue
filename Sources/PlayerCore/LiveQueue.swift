@@ -43,13 +43,40 @@ public enum LiveQueue {
     /// Devolve o id da música nova, ou nil se não há o que encaixar.
     @discardableResult
     public static func insert(_ p: inout Project, song songID: UUID, at t: SampleTime, now: Date = Date()) -> UUID? {
+        insert(&p, song: songID, after: anchor(p, at: t), queuedAt: now)
+    }
+
+    /// Onde entra uma música solta na timeline no tempo `t`: na primeira metade de uma música,
+    /// antes dela; na segunda metade, depois; num intervalo, depois da que acabou.
+    /// `after` é a música depois da qual ela entra (nil: no começo); `time`, onde ela começaria.
+    public static func dropTarget(_ p: Project, at t: SampleTime) -> (after: UUID?, time: SampleTime) {
+        let sp = spans(p)
+        guard !sp.isEmpty else { return (nil, 0) }
+        var after: Int?
+        if let i = sp.lastIndex(where: { $0.start <= t && t < $0.end }) {
+            after = t < (sp[i].start + sp[i].end) / 2 ? (i > 0 ? i - 1 : nil) : i
+        } else {
+            after = sp.lastIndex { $0.start <= t }
+        }
+        let time: SampleTime
+        if let a = after {
+            time = a + 1 < sp.count ? max(sp[a + 1].start, p.mode == .imported ? sp[a].end : sp[a + 1].start) : sp[a].end
+        } else {
+            time = sp[0].start
+        }
+        return (after.map { sp[$0].songID }, time)
+    }
+
+    /// Encaixa uma referência da música `songID` depois da música `anchorID` (nil: no começo);
+    /// as seguintes andam para frente. `queuedAt` marca como fila (nil: entra na ordem).
+    @discardableResult
+    public static func insert(_ p: inout Project, song songID: UUID, after anchorID: UUID?, queuedAt: Date?) -> UUID? {
         guard let src = p.song(songID) else { return nil }
         let srcClips = src.clipIDs.compactMap { p.clip($0) }.sorted { $0.start < $1.start }
         guard let srcStart = srcClips.first?.start, let srcEnd = srcClips.map(\.end).max() else { return nil }
-        let anchorID = anchor(p, at: t)
 
         var song = Song(name: src.name, color: src.color, clipIDs: [])
-        song.queuedAt = now
+        song.queuedAt = queuedAt
         func copy(_ c: Clip, start: SampleTime) -> Clip {
             var n = c
             n.id = UUID()
@@ -107,12 +134,13 @@ public enum LiveQueue {
         return song.id
     }
 
-    /// Tira músicas que entraram pela fila (as seguintes voltam para trás).
+    /// Tira músicas da timeline com os clipes delas. Sequência: as seguintes fecham o espaço.
+    /// Sessão importada: a que entrou por encaixe desfaz o deslocamento; as outras deixam o espaço.
     public static func remove(_ p: inout Project, songs ids: Set<UUID>) {
         // Da última para a primeira: cada uma desfaz só o seu deslocamento.
         let order = spans(p).filter { ids.contains($0.songID) }.reversed()
         for sp in order {
-            guard let s = p.song(sp.songID), s.queuedAt != nil else { continue }
+            guard let s = p.song(sp.songID) else { continue }
             let clipIDs = Set(s.clipIDs)
             p.clips.removeAll { clipIDs.contains($0.id) }
             p.songs.removeAll { $0.id == s.id }
@@ -124,6 +152,15 @@ public enum LiveQueue {
         let used = Set(p.clips.map(\.mediaID))
         p.media.removeAll { !used.contains($0.id) }
         p.applySequenceLayout()
+    }
+
+    /// Nada que já tocou até `pos` mudou (pode aplicar com a música tocando, sem corte).
+    public static func unchangedBefore(_ old: Project, _ new: Project, at pos: SampleTime) -> Bool {
+        for c in old.clips where c.start <= pos {
+            guard let n = new.clip(c.id), n.start == c.start, n.length == c.length, n.sourceIn == c.sourceIn,
+                  n.fadeIn == c.fadeIn, n.fadeOut == c.fadeOut, n.gainDB == c.gainDB, n.muted == c.muted else { return false }
+        }
+        return !new.clips.contains { n in n.start <= pos && old.clip(n.id) == nil }
     }
 
     /// Músicas que entraram pela fila.

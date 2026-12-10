@@ -177,6 +177,66 @@ final class TimelineNSView: NSView {
         for l in [playheadLayer, playheadHead, overviewHead, hoverLine, hoverText, edgeBadge, cueLayer, cueTag, overviewCue] {
             layer?.addSublayer(l)
         }
+        dropLine.backgroundColor = NSColor.systemYellow.cgColor
+        dropLine.zPosition = 15
+        dropText.fontSize = 11
+        dropText.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        dropText.foregroundColor = NSColor.black.cgColor
+        dropText.backgroundColor = NSColor.systemYellow.cgColor
+        dropText.cornerRadius = 4
+        dropText.alignmentMode = .center
+        dropText.zPosition = 16
+        for l in [dropLine, dropText] {
+            l.isHidden = true
+            l.actions = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull(), "contents": NSNull()]
+            layer?.addSublayer(l)
+        }
+        registerForDraggedTypes([.string])
+    }
+
+    // MARK: Soltar música da lista Sequência
+
+    private let dropLine = CALayer()
+    private let dropText = CATextLayer()
+
+    private func draggedSongID(_ info: NSDraggingInfo) -> UUID? {
+        guard let str = info.draggingPasteboard.string(forType: .string), str.hasPrefix(songDragPrefix) else { return nil }
+        return UUID(uuidString: String(str.dropFirst(songDragPrefix.count)))
+    }
+
+    private func updateDropMarker(_ info: NSDraggingInfo) -> NSDragOperation {
+        guard let m = model, draggedSongID(info) != nil else { hideDropMarker(); return [] }
+        let p = convert(info.draggingLocation, from: nil)
+        guard p.y >= rulerHeight else { hideDropMarker(); return [] }
+        let pv = m.dropPreview(atSeconds: max(0, sec(p.x)))
+        let x = self.x(pv.time).rounded()
+        dropLine.frame = CGRect(x: x - 1.5, y: rulerHeight, width: 3, height: max(0, tracksBottom - rulerHeight))
+        dropText.string = "  ⤓ \(pv.text)  "
+        dropText.contentsScale = window?.backingScaleFactor ?? 2
+        let w = (pv.text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold)]).width + 34
+        dropText.frame = CGRect(x: min(max(headerWidth, x - w / 2), bounds.width - w), y: rulerHeight + 4, width: w, height: 18)
+        dropLine.isHidden = false
+        dropText.isHidden = false
+        return .copy
+    }
+
+    private func hideDropMarker() {
+        dropLine.isHidden = true
+        dropText.isHidden = true
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { updateDropMarker(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { updateDropMarker(sender) }
+    override func draggingExited(_ sender: NSDraggingInfo?) { hideDropMarker() }
+    override func draggingEnded(_ sender: NSDraggingInfo) { hideDropMarker() }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        hideDropMarker()
+        guard let m = model, let id = draggedSongID(sender) else { return false }
+        let p = convert(sender.draggingLocation, from: nil)
+        guard p.y >= rulerHeight else { return false }
+        m.dropSong(id, atSeconds: max(0, sec(p.x)))
+        return true
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -1143,6 +1203,8 @@ final class TimelineNSView: NSView {
             menu.addItem(.action("Tocar a seguir (fila)") { m.queueSong(s.id) })
             if s.queuedAt != nil { menu.addItem(.action("Tirar da fila") { m.unqueueSong(s.id) }) }
             menu.addItem(.separator())
+            menu.addItem(.action("Remover da timeline") { m.removeFromTimeline(s.id) })
+            menu.addItem(.separator())
             menu.addItem(.action("Agulha B no início") {
                 m.setCue(seconds: m.project.seconds(m.songSpans.first { $0.songID == s.id }?.start ?? c.start))
             })
@@ -1572,3 +1634,6 @@ extension TimelineNSView {
     }
 }
 #endif
+
+/// Texto que a lista Sequência põe no arraste de uma música (seguido do id).
+let songDragPrefix = "artt-cue-song:"

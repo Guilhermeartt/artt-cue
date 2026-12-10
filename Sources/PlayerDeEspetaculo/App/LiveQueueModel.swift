@@ -78,6 +78,58 @@ extension AppModel {
         say(q.count == 1 ? "A música da fila saiu: voltou a ordem desenhada." : "As \(q.count) músicas da fila saíram: voltou a ordem desenhada.")
     }
 
+    // MARK: Arrastar da lista para a timeline / remover da timeline
+
+    /// Aplica uma mudança na ordem; tocando, só se nada que já tocou muda (sem corte).
+    @discardableResult
+    func editOrder(_ refusal: String, _ body: (inout Project) -> Void) -> Bool {
+        var p = project
+        body(&p)
+        if p.mode == .sequence { p.applySequenceLayout() }
+        if isPlaying && !LiveQueue.unchangedBefore(project, p, at: engine.position) {
+            NSSound.beep()
+            say(refusal, seconds: 6)
+            return false
+        }
+        edit(requiresPause: false, body)
+        return true
+    }
+
+    /// Onde a música solta em `seconds` entraria (para a marca durante o arraste).
+    func dropPreview(atSeconds seconds: Double) -> (time: Double, text: String) {
+        let t = LiveQueue.dropTarget(project, at: project.samples(seconds))
+        let after = t.after.flatMap { project.song($0) }
+        return (project.seconds(t.time), after.map { "entra depois de \($0.queuedAt != nil ? "↻ " : "")\($0.name)" } ?? "entra no começo")
+    }
+
+    /// Música arrastada da lista e solta na timeline: entra ali (nova referência ao mesmo arquivo)
+    /// e as seguintes andam para frente. Durante a execução fica marcada ↻ FILA.
+    func dropSong(_ id: UUID, atSeconds seconds: Double) {
+        guard let src = project.song(id) else { return }
+        let target = LiveQueue.dropTarget(project, at: project.samples(seconds))
+        let live = isPlaying || !execution.isEmpty
+        var newID: UUID?
+        let ok = editOrder("Tocando, a música só entra depois da que está tocando. Solte mais à frente ou pause.") { p in
+            newID = LiveQueue.insert(&p, song: id, after: target.after, queuedAt: live ? Date() : nil)
+        }
+        guard ok, let n = newID else { return }
+        selectSong(n)
+        let after = target.after.flatMap { project.song($0) }
+        say("\(live ? "↻ " : "")\(src.name) entrou " + (after.map { "depois de \($0.name)" } ?? "no começo") + ". ⌘Z desfaz.", seconds: 5)
+        timeline?.needsDisplay = true
+    }
+
+    /// Botão direito › Remover da timeline: tira a música e os clipes dela (o arquivo não é apagado).
+    func removeFromTimeline(_ id: UUID) {
+        guard let s = project.song(id) else { return }
+        let ok = editOrder("Tocando, só dá para remover músicas que ainda não começaram. Pause para remover esta.") { p in
+            LiveQueue.remove(&p, songs: [id])
+        }
+        guard ok else { return }
+        selectedClips = []
+        say("\(s.queuedAt != nil ? "↻ " : "")\(s.name) saiu da timeline. ⌘Z desfaz.", seconds: 5)
+    }
+
     enum QueueSaveChoice { case designed, withQueue, cancel }
 
     func askSaveWithQueue(count: Int) -> QueueSaveChoice {

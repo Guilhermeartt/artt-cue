@@ -277,7 +277,7 @@ struct SongListPanel: View {
                         .contentShape(Rectangle())
                         .onTapGesture(count: 2) { model.frameSong(s.id) }
                         .onTapGesture { model.selectSong(s.id) }
-                        .help("Clique: seleciona e mostra · duplo clique: enquadra a música (a reprodução não muda)")
+                        .help("Clique: seleciona e mostra · duplo clique: enquadra a música · arraste para a timeline: entra ali (a reprodução não muda)")
                         .contextMenu {
                             Button("Tocar a seguir (fila)") { model.queueSong(s.id) }
                             if s.queuedAt != nil {
@@ -309,7 +309,9 @@ struct SongListPanel: View {
                             .padding(.leading, 24)
                         }
                     }
-                    .listRowBackground(model.selectedClips.isSuperset(of: s.clipIDs) && !s.clipIDs.isEmpty ? Color.accentColor.opacity(0.25) : Color.clear)
+                    .listRowBackground(rowBackground(s))
+                    // Arrastar para a timeline: a música entra onde for solta (TimelineView).
+                    .itemProvider { dragItem(s.id) }
                 }
                 .onMove { from, to in
                     if model.project.mode == .sequence { model.moveSongs(from: from, to: to) }
@@ -317,6 +319,14 @@ struct SongListPanel: View {
             }
             .listStyle(.sidebar)
         }
+    }
+
+    func rowBackground(_ s: Song) -> Color {
+        model.selectedClips.isSuperset(of: s.clipIDs) && !s.clipIDs.isEmpty ? Color.accentColor.opacity(0.25) : Color.clear
+    }
+
+    func dragItem(_ id: UUID) -> NSItemProvider {
+        NSItemProvider(object: (songDragPrefix + id.uuidString) as NSString)
     }
 
     func startText(_ s: Song) -> String {

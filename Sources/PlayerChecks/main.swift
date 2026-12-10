@@ -488,6 +488,32 @@ do {
     LiveQueue.insert(&z, song: imp.songs[0].id, at: 13_000)
     check(starts(z) == ["I0@0", "I1@12000", "↻I0@20000", "I2@30000"], "fila importada: com sobreposição, entra quando a atual acaba (\(starts(z)))")
     check(LiveQueue.designed(z) == imp, "fila importada: tirar devolve as posições (sobreposição)")
+    // Arrastar da lista e soltar na timeline: metade da música decide antes/depois.
+    // original: M0 0–10, M1 10–18, M2 16–22, M3 25–30
+    let d1 = LiveQueue.dropTarget(original, at: 3_000)
+    check(d1.after == nil && d1.time == 0, "soltar na 1ª metade da primeira: entra no começo")
+    let d2 = LiveQueue.dropTarget(original, at: 15_000)
+    check(d2.after == original.songs[1].id && d2.time == 16_000, "soltar na 2ª metade: entra depois dela, onde a seguinte entraria")
+    let d3 = LiveQueue.dropTarget(original, at: 23_500)
+    check(d3.after == original.songs[2].id && d3.time == 25_000, "soltar na pausa: entra depois da que acabou")
+    var dr = original
+    let nd = LiveQueue.insert(&dr, song: original.songs[0].id, after: d3.after, queuedAt: nil)
+    check(dr.songs.map(\.name) == ["M0", "M1", "M2", "M0", "M3"] && dr.song(nd!)?.queuedAt == nil, "soltar: entra na ordem sem marca de fila quando parado")
+    check(dr.media.count == original.media.count, "soltar: referência ao mesmo arquivo")
+    check(LiveQueue.unchangedBefore(original, dr, at: 20_000), "soltar depois da que toca: pode tocando")
+    var early = original
+    LiveQueue.insert(&early, song: original.songs[3].id, after: nil, queuedAt: nil)
+    check(!LiveQueue.unchangedBefore(original, early, at: 5_000), "soltar antes da que toca: recusado tocando")
+    // Remover da timeline: sequência fecha o espaço; tocando, só o que ainda não começou.
+    var rm = original
+    LiveQueue.remove(&rm, songs: [original.songs[1].id])
+    check(rm.songs.map(\.name) == ["M0", "M2", "M3"] && starts(rm) == ["M0@0", "M2@10000", "M3@19000"], "remover da timeline: as seguintes fecham o espaço (\(starts(rm)))")
+    check(rm.media.count == original.media.count - 1, "remover: mídia sem uso sai do projeto (o arquivo não é apagado)")
+    check(!LiveQueue.unchangedBefore(original, rm, at: 12_000) && LiveQueue.unchangedBefore(original, rm, at: 9_000),
+          "remover tocando: só a que ainda não começou")
+    var rmi = imp
+    LiveQueue.remove(&rmi, songs: [imp.songs[1].id])
+    check(starts(rmi) == ["I0@0", "I2@19000"], "remover na sessão importada: as outras ficam no lugar")
     // Registro da execução em texto.
     var e = ExecutionEntry(song: "M2", number: 3, queued: true, entry: .queue, wallStart: Date(timeIntervalSince1970: 0), from: 0)
     e.wallEnd = Date(timeIntervalSince1970: 6); e.to = 6
