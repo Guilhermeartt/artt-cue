@@ -45,6 +45,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key><string>ARTT Cue</string>
+  <key>NSAppleEventsUsageDescription</key><string>O ARTT Cue ajusta o volume do Spotify na chave Espetáculo ⇄ Ambiente.</string>
   <key>CFBundleDisplayName</key><string>ARTT Cue</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleIdentifier</key><string>org.arttbold.player-de-espetaculo</string>

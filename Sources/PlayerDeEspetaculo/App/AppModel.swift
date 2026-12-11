@@ -122,6 +122,8 @@ final class AppModel: ObservableObject {
     let engine = PlaybackEngine()
     let waveforms = WaveformStore()
     let devices = AudioDevices()
+    /// Protótipo: chave Espetáculo ⇄ Ambiente.
+    let ambient = AmbientSwitch()
     weak var timeline: TimelineNSView?
 
     private var undoStack: [Project] = []
@@ -152,6 +154,9 @@ final class AppModel: ObservableObject {
         devices.changed = { [weak self] in self?.refreshOutputs() }
         engine.configurationChanged = { [weak self] in self?.handleEngineConfigurationChange() }
         refreshOutputs()
+        ambient.engine = engine
+        ambient.say = { [weak self] t in self?.say(t) }
+        ambient.showOutput = { [weak self] in self?.outputID }
         engine.install(project: project)
         syncHolds()
         startEngine()

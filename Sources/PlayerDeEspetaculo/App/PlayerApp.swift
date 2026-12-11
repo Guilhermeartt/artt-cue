@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         InputLog.startIfRequested()
         captureIfRequested()
         dragTestIfRequested()
+        ambientTestIfRequested()
         MainActor.assumeIsolated {
             HotkeyGuard.install()
             ControllerRemap.install()
@@ -113,6 +114,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Diagnóstico: `--teste-ambiente <log>` vira a chave para o ambiente e de volta, sem fonte,
+    /// e registra o volume do espetáculo a cada passo.
+    private func ambientTestIfRequested() {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: "--teste-ambiente"), i + 1 < args.count else { return }
+        dragLogPath = args[i + 1]
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+            MainActor.assumeIsolated {
+                guard let sw = self.model?.ambient else { exit(1) }
+                sw.source = .test
+                sw.seconds = 1
+                sw.log = { dragLog($0) }
+                dragLog("-> ambiente")
+                sw.toggle()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                    MainActor.assumeIsolated {
+                        dragLog("mixer=\(self.model?.engine.engine.mainMixerNode.outputVolume ?? -1) -> espetaculo")
+                        sw.toggle()
+                    }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.4) {
+                    MainActor.assumeIsolated { dragLog("mixer=\(self.model?.engine.engine.mainMixerNode.outputVolume ?? -1) fim") }
+                    exit(0)
+                }
+            }
+        }
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
         return MainActor.assumeIsolated { model.confirmDiscard() } ? .terminateNow : .terminateCancel
@@ -173,6 +202,8 @@ struct PlayerApp: App {
                 Button("Tocar / pausar (espaço)") { model.togglePlay() }
                 Button("Mostrar reprodução") { model.showPlayback() }.keyboardShortcut("l")
                 Toggle("Acompanhar a agulha", isOn: $model.follow)
+                Divider()
+                AmbientMenu(sw: model.ambient, outputs: model.outputs, showOutput: model.outputID)
                 Divider()
                 Toggle("Roda do controle pelo Bluetooth (apertar e girar)", isOn: Binding(get: { model.controllerBluetooth },
                                                                      set: { v in Task { @MainActor in model.setControllerBluetooth(v) } }))
