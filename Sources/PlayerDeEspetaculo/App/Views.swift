@@ -76,6 +76,22 @@ struct UpdatePlanBox: Identifiable {
 
 // MARK: - Transporte
 
+/// Botão de tocar/pausar com o mesmo desenho em qualquer versão do macOS.
+struct PlayButtonStyle: ButtonStyle {
+    var color: Color
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(enabled ? Color.white : Color.white.opacity(0.45))
+            .frame(width: 70, height: 44)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(enabled ? color : Color(white: 0.28)))
+            .brightness(configuration.isPressed ? -0.12 : 0)
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}
+
 struct TransportBar: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject var clock: TransportClock
@@ -85,10 +101,9 @@ struct TransportBar: View {
             Button(action: model.togglePlay) {
                 Image(systemName: model.transport == .playing ? "pause.fill" : "play.fill")
                     .font(.system(size: 22, weight: .bold))
-                    .frame(width: 54, height: 40)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(model.transport == .playing ? .orange : .green)
+            // Fundo próprio: no macOS 13/14 o botão do sistema tem altura fixa e o ícone sobrava.
+            .buttonStyle(PlayButtonStyle(color: model.transport == .playing ? .orange : .green))
             .help("Espaço alterna tocar/pausar")
             .disabled(!model.canPlay && model.transport != .playing)
 

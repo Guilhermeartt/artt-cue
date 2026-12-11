@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         InputLog.startIfRequested()
+        captureIfRequested()
         MainActor.assumeIsolated {
             HotkeyGuard.install()
             ControllerRemap.install()
@@ -49,6 +50,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             #endif
+        }
+    }
+
+    /// Diagnóstico: `--capturar-janela <arquivo.png>` grava a janela como o app a desenha
+    /// (sem a permissão de Gravação de Tela) e encerra. Serve para ver a interface noutro Mac.
+    private func captureIfRequested() {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: "--capturar-janela"), i + 1 < args.count else { return }
+        let url = URL(fileURLWithPath: args[i + 1])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+            if let w = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+               let v = w.contentView?.superview ?? w.contentView,
+               let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                v.cacheDisplay(in: v.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: url)
+            }
+            exit(0)
         }
     }
 
