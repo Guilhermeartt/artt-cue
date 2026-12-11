@@ -33,6 +33,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.pendingURLs.removeAll()
             MainActor.assumeIsolated { if let u = urls.last, model.confirmDiscard() { model.open(url: u) } }
             #if DEBUG
+            if let v = ProcessInfo.processInfo.environment["PLAYER_TESTE_MARCA"], let secs = Double(v) {
+                // Mostra a marca de soltar no tempo dado, para conferir o desenho numa captura.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    MainActor.assumeIsolated {
+                        guard let t = model.timeline else { return }
+                        t.showDropMarker(at: NSPoint(x: t.x(secs), y: t.laneTop(0) + 40))
+                    }
+                }
+            }
             if !urls.isEmpty, ProcessInfo.processInfo.environment["PLAYER_TESTE_MENUS"] != nil {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                     MainActor.assumeIsolated { model.timeline?.selfTestNotesMenus().forEach { print($0) } }

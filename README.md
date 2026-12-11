@@ -95,6 +95,7 @@ swift run -c release PlayerChecks --relocar <projeto.espetaculo> # abre como o a
 | ⌃⌥⌘← / ⌃⌥⌘→ | Andam a vista como a roda (giro de um controle reprogramado) |
 | ⌘L | Leva a vista até a agulha |
 | ⌥⌘F | Tocar a seguir: põe a música selecionada na fila, depois da que toca |
+| ⌥⌘↑ / ⌥⌘↓ | Move a música selecionada uma posição na ordem |
 | ⌥⌘S | Salvar execução (timeline como tocou + registro com as horas) |
 | ⌥⌘P | Mostra / oculta o painel de andamento |
 | ⌥⌘N / ⌥⌘R | Nova anotação do roteiro na agulha / mostra ou oculta a faixa do roteiro |

@@ -205,9 +205,20 @@ final class TimelineNSView: NSView {
     }
 
     private func updateDropMarker(_ info: NSDraggingInfo) -> NSDragOperation {
-        guard let m = model, draggedSongID(info) != nil else { hideDropMarker(); return [] }
+        guard draggedSongID(info) != nil else { hideDropMarker(); return [] }
         let p = convert(info.draggingLocation, from: nil)
-        guard p.y >= rulerHeight else { hideDropMarker(); return [] }
+        // Só nas trilhas: régua, roteiro e vista geral não recebem música.
+        guard p.y >= rulerHeight, p.y < tracksBottom else { hideDropMarker(); return [] }
+        // Perto das bordas a vista anda sozinha, para alcançar um ponto fora da tela.
+        let edge: CGFloat = 48
+        if p.x > bounds.width - edge { pan(seconds: visibleSeconds * 0.04) }
+        else if p.x < headerWidth + edge, p.x >= headerWidth, scrollSec > 0 { pan(seconds: -visibleSeconds * 0.04) }
+        return showDropMarker(at: p) ? .copy : []
+    }
+
+    @discardableResult
+    func showDropMarker(at p: NSPoint) -> Bool {
+        guard let m = model else { return false }
         let pv = m.dropPreview(atSeconds: max(0, sec(p.x)))
         let x = self.x(pv.time).rounded()
         dropLine.frame = CGRect(x: x - 1.5, y: rulerHeight, width: 3, height: max(0, tracksBottom - rulerHeight))
@@ -217,7 +228,7 @@ final class TimelineNSView: NSView {
         dropText.frame = CGRect(x: min(max(headerWidth, x - w / 2), bounds.width - w), y: rulerHeight + 4, width: w, height: 18)
         dropLine.isHidden = false
         dropText.isHidden = false
-        return .copy
+        return true
     }
 
     private func hideDropMarker() {
@@ -234,7 +245,7 @@ final class TimelineNSView: NSView {
         hideDropMarker()
         guard let m = model, let id = draggedSongID(sender) else { return false }
         let p = convert(sender.draggingLocation, from: nil)
-        guard p.y >= rulerHeight else { return false }
+        guard p.y >= rulerHeight, p.y < tracksBottom else { return false }
         m.dropSong(id, atSeconds: max(0, sec(p.x)))
         return true
     }

@@ -750,20 +750,28 @@ final class AppModel: ObservableObject {
         projectChanged()
     }
 
+    /// Tocando, só se desfaz o que não mexe no que já tocou (fila, ordem das próximas músicas).
+    private func liveSafe(_ target: Project) -> Bool {
+        !isPlaying || LiveQueue.unchangedBefore(project, target, at: engine.position)
+    }
+
     func undo() {
-        guard !isPlaying else { say("Pause para desfazer."); return }
-        guard let prev = undoStack.popLast() else { return }
+        guard let prev = undoStack.last else { return }
+        guard liveSafe(prev) else { NSSound.beep(); say("Pause para desfazer: isso mexe na música que está tocando ou no que já tocou."); return }
+        undoStack.removeLast()
         redoStack.append(project)
-        commit(prev)
+        keepingPlayhead { commit(prev) }
         canUndo = !undoStack.isEmpty
         canRedo = true
+        if isPlaying { say("Desfeito.") }
     }
 
     func redo() {
-        guard !isPlaying else { say("Pause para refazer."); return }
-        guard let next = redoStack.popLast() else { return }
+        guard let next = redoStack.last else { return }
+        guard liveSafe(next) else { NSSound.beep(); say("Pause para refazer: isso mexe na música que está tocando ou no que já tocou."); return }
+        redoStack.removeLast()
         undoStack.append(project)
-        commit(next)
+        keepingPlayhead { commit(next) }
         canUndo = true
         canRedo = !redoStack.isEmpty
     }
@@ -919,8 +927,10 @@ final class AppModel: ObservableObject {
                 project.revision = saved.revision
                 say("Ordem desenhada salva (revisão \(saved.revision)). A fila continua na tela; para guardar como tocou, use Arquivo › Salvar execução…", seconds: 8)
             } else {
+                let hadQueue = !queued.isEmpty
                 project = saved
-                say("Projeto salvo (revisão \(saved.revision)).")
+                if hadQueue { rebuildUpcoming(); timeline?.needsDisplay = true } // as marcas ↻ saem da tela
+                say(hadQueue ? "Projeto salvo com a ordem que tocou (revisão \(saved.revision))." : "Projeto salvo (revisão \(saved.revision)).")
             }
             dirty = false
             noteRecent(url)
@@ -970,9 +980,13 @@ final class AppModel: ObservableObject {
         panel.allowedContentTypes = [UTType(filenameExtension: ProjectStore.fileExtension) ?? .json]
         panel.nameFieldStringValue = "\(project.name).\(ProjectStore.fileExtension)"
         guard panel.runModal() == .OK, let url = panel.url else { return false }
+        let (oldURL, oldName) = (fileURL, project.name)
         fileURL = url
         project.name = url.deletingPathExtension().lastPathComponent
-        return save()
+        if save() { return true }
+        fileURL = oldURL // cancelado ou falhou: o projeto continua sendo o de antes
+        project.name = oldName
+        return false
     }
 
     func presentError(_ title: String, _ error: Error) {

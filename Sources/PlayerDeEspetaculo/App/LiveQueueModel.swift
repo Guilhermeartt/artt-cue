@@ -102,8 +102,9 @@ extension AppModel {
         let at = isPlaying ? nil : songSpans.last { $0.start <= pos && pos < $0.end }
         change()
         guard let a = at, let n = songSpans.first(where: { $0.songID == a.songID }), n.start != a.start else { return }
-        let keep = silencedNow
+        let (keep, jump) = (silencedNow, execBreak)
         seek(toSeconds: project.seconds(n.start + (pos - a.start)), silencing: keep)
+        execBreak = jump // acompanhar a música não é um salto do operador
     }
 
     /// Onde a música solta em `seconds` entraria (para a marca durante o arraste).

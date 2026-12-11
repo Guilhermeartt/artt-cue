@@ -243,7 +243,7 @@ struct SongListPanel: View {
                 Text(model.project.mode == .sequence ? "Sequência" : "Músicas").font(.headline)
                 Spacer()
                 if model.project.mode == .sequence {
-                    Button { model.addAudioFiles() } label: { Image(systemName: "plus") }.help("Adicionar músicas")
+                    Button { model.addAudioFiles() } label: { Image(systemName: "plus") }.help("Adicionar músicas: entram depois da música selecionada (sem seleção, no fim)")
                 }
             }
             .padding(10)
@@ -309,7 +309,10 @@ struct SongListPanel: View {
             guard !sel.isEmpty else { return nil }
             return model.project.songs.first { !$0.clipIDs.isEmpty && sel.isSuperset(of: $0.clipIDs) }?.id
         }, set: { id in
-            if let id { model.selectSong(id) }
+            guard let id else { return }
+            model.selectSong(id)
+            // O teclado volta para a timeline: setas seguem navegando a vista, não a lista.
+            DispatchQueue.main.async { model.focusTimeline() }
         })
     }
 
@@ -354,7 +357,11 @@ struct SongListPanel: View {
             }
         }
         Divider()
-        Button(seq ? "Remover da sequência" : "Desfazer associação", role: .destructive) { model.removeSong(s.id) }
+        if seq {
+            Button("Remover da timeline", role: .destructive) { model.removeFromTimeline(s.id) }
+        } else {
+            Button("Desfazer associação", role: .destructive) { model.removeSong(s.id) }
+        }
     }
 
     func dragItem(_ id: UUID) -> NSItemProvider {
@@ -1018,6 +1025,9 @@ struct ShortcutsSheet: View {
             ("Clique ou arraste nas faixas", "Põe a agulha B ali (ímã nos inícios e no fim, ⌥ livre); não mexe no som"),
             ("Botão “Tocar B” (só na tela)", "Corta a música atual na hora e toca só a música da agulha B"),
             ("⌥⌘F", "Tocar a seguir (fila): a música selecionada entra depois da que toca, como referência ao mesmo arquivo; as seguintes andam para frente e a agulha segue"),
+            ("⌥⌘↑ / ⌥⌘↓", "Move a música selecionada uma posição na ordem (tocando, só as que ainda não começaram)"),
+            ("Arrastar na lista Sequência", "Dentro da lista muda a ordem; solta na timeline, a música entra ali (linha amarela mostra onde)"),
+            ("Botão direito no clipe", "Tocar a seguir, Remover da timeline, Agulha B no início"),
             ("⌥⌘S", "Salvar execução: a timeline como tocou e o registro com as horas (.txt)"),
             ("Esc", "Limpa a agulha B (sem seleção ativa)"),
         ]),
