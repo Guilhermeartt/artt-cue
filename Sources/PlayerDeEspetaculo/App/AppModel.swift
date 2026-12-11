@@ -1078,6 +1078,10 @@ final class AppModel: ObservableObject {
 
     private func addProbed(_ infos: [(URL, MediaInfo?)]) {
         var bad: [String] = []
+        var added: [String] = []
+        let after = songIDForSelection.flatMap { project.songIndex($0) }
+        var insertAt = after.map { $0 + 1 } ?? project.songs.count
+        let whereText = after.map { "depois de \(project.songs[$0].name)" } ?? "no fim da sequência"
         edit { p in
             while p.tracks.count < 2 { p.tracks.append(Track(name: p.tracks.isEmpty ? "A" : "B")) }
             for (url, info) in infos {
@@ -1091,15 +1095,46 @@ final class AppModel: ObservableObject {
                 let name = url.deletingPathExtension().lastPathComponent
                 let c = Clip(name: name, trackID: p.tracks[0].id, mediaID: m.id, start: 0, length: length, sourceIn: 0, color: color)
                 p.clips.append(c)
-                p.songs.append(Song(name: name, color: color, clipIDs: [c.id]))
+                // Entra depois da música selecionada (na ordem escolhida); sem seleção, no fim.
+                p.songs.insert(Song(name: name, color: color, clipIDs: [c.id]), at: insertAt)
+                insertAt += 1
+                added.append(name)
             }
+        }
+        if !added.isEmpty {
+            say(added.count == 1 ? "\(added[0]) entrou " + whereText + "." : "\(added.count) músicas entraram " + whereText + ".", seconds: 5)
         }
         if !bad.isEmpty { say("Não foi possível ler: \(bad.joined(separator: ", ")).") }
         verifyMedia()
     }
 
+    /// Muda a ordem (arraste na lista Sequência). Tocando, só o que ainda não tocou.
     func moveSongs(from: IndexSet, to: Int) {
-        edit { $0.songs.move(fromOffsets: from, toOffset: to) }
+        let ok = editOrder("Tocando, só dá para mudar a ordem das músicas que ainda não começaram. Pause para mexer nas outras.") {
+            $0.songs.move(fromOffsets: from, toOffset: to)
+        }
+        if ok, let i = from.first, i < project.songs.count || to > 0 {
+            let moved = to > i ? project.songs[to - 1] : project.songs[to]
+            say("\(moved.name) agora é a \(project.songIndex(moved.id).map { $0 + 1 } ?? 0)ª. ⌘Z desfaz.")
+        }
+    }
+
+    /// Menu Mover para cima/baixo/início/fim: `index` é a posição final.
+    func moveSong(_ id: UUID, to index: Int) {
+        guard let i = project.songIndex(id), index >= 0, index < project.songs.count, index != i else { return }
+        moveSongs(from: [i], to: index > i ? index + 1 : index)
+        selectSong(id)
+    }
+
+    /// Move a música selecionada uma posição (⌥⌘↑ / ⌥⌘↓).
+    func moveSelectedSong(by delta: Int) {
+        guard project.mode == .sequence, let id = songIDForSelection, let i = project.songIndex(id) else { NSSound.beep(); return }
+        moveSong(id, to: i + delta)
+    }
+
+    var songIDForSelection: UUID? {
+        guard let c = selectedClips.first else { return nil }
+        return project.song(containing: c)?.id
     }
 
     func removeSong(_ id: UUID) {

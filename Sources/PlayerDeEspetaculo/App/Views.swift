@@ -257,7 +257,9 @@ struct SongListPanel: View {
                 .controlSize(.small)
                 .padding(10)
             }
-            List {
+            // Seleção nativa da lista: o clique responde na hora (sem esperar o duplo clique) e
+            // o arraste fica livre para reordenar (dentro da lista) ou soltar na timeline.
+            List(selection: selection) {
                 ForEach(Array(model.project.songs.enumerated()), id: \.element.id) { i, s in
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
@@ -274,42 +276,16 @@ struct SongListPanel: View {
                             Spacer(minLength: 4)
                             Text(startText(s)).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
                         }
-                        .contentShape(Rectangle())
-                        .onTapGesture(count: 2) { model.frameSong(s.id) }
-                        .onTapGesture { model.selectSong(s.id) }
-                        .help("Clique: seleciona e mostra · duplo clique: enquadra a música · arraste para a timeline: entra ali (a reprodução não muda)")
-                        .contextMenu {
-                            Button("Tocar a seguir (fila)") { model.queueSong(s.id) }
-                            if s.queuedAt != nil {
-                                Button("Tirar da fila") { model.unqueueSong(s.id) }
-                            }
-                            Divider()
-                            Button("Mostrar na timeline") { model.frameSong(s.id) }
-                            Button("Renomear…") { model.promptRenameSong(s.id) }
-                            Menu("Cor") {
-                                ForEach(ClipColor.allCases, id: \.self) { c in
-                                    Button(c.name) { model.setSongColor(s.id, c) }
-                                }
-                            }
-                            Divider()
-                            Button(model.project.mode == .sequence ? "Remover da sequência" : "Desfazer associação", role: .destructive) { model.removeSong(s.id) }
-                        }
+                        .help("Clique: seleciona · duplo clique: enquadra · arraste na lista: muda a ordem · arraste para a timeline: entra ali")
                         if model.project.mode == .sequence && i < model.project.songs.count - 1 {
-                            let l = model.project.link(from: s.id) ?? Link(fromSongID: s.id)
-                            Button {
-                                model.selectLink(s.id)
-                            } label: {
-                                Text(linkText(l))
-                                    .font(.system(size: 10, weight: .medium))
-                                    .padding(.horizontal, 6).padding(.vertical, 1)
-                                    .background(Capsule().fill(model.selectedLink == s.id ? Color.yellow.opacity(0.85) : Color(white: 0.22)))
-                                    .foregroundStyle(model.selectedLink == s.id ? .black : .white)
-                            }
-                            .buttonStyle(.plain)
-                            .padding(.leading, 24)
+                            linkButton(s)
                         }
                     }
-                    .listRowBackground(rowBackground(s))
+                    // A linha inteira (nome, tempo e transição) é a área de clique e de arraste.
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 3)
+                    .contentShape(Rectangle())
+                    .tag(s.id)
                     // Arrastar para a timeline: a música entra onde for solta (TimelineView).
                     .itemProvider { dragItem(s.id) }
                 }
@@ -318,11 +294,67 @@ struct SongListPanel: View {
                 }
             }
             .listStyle(.sidebar)
+            .contextMenu(forSelectionType: UUID.self) { ids in
+                if let id = ids.first, let s = model.project.song(id) { songMenu(s) }
+            } primaryAction: { ids in
+                if let id = ids.first { model.frameSong(id) }
+            }
         }
     }
 
-    func rowBackground(_ s: Song) -> Color {
-        model.selectedClips.isSuperset(of: s.clipIDs) && !s.clipIDs.isEmpty ? Color.accentColor.opacity(0.25) : Color.clear
+    /// Música selecionada na lista = a que tem todos os clipes selecionados na timeline.
+    var selection: Binding<UUID?> {
+        Binding(get: {
+            let sel = model.selectedClips
+            guard !sel.isEmpty else { return nil }
+            return model.project.songs.first { !$0.clipIDs.isEmpty && sel.isSuperset(of: $0.clipIDs) }?.id
+        }, set: { id in
+            if let id { model.selectSong(id) }
+        })
+    }
+
+    func linkButton(_ s: Song) -> some View {
+        let l = model.project.link(from: s.id) ?? Link(fromSongID: s.id)
+        let on = model.selectedLink == s.id
+        return Button {
+            model.selectLink(s.id)
+        } label: {
+            Text(linkText(l))
+                .font(.system(size: 10, weight: .medium))
+                .padding(.horizontal, 6).padding(.vertical, 1)
+                .background(Capsule().fill(on ? Color.yellow.opacity(0.85) : Color(white: 0.22)))
+                .foregroundStyle(on ? .black : .white)
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 24)
+    }
+
+    @ViewBuilder
+    func songMenu(_ s: Song) -> some View {
+        let seq = model.project.mode == .sequence
+        let idx = model.project.songIndex(s.id) ?? 0
+        let last = model.project.songs.count - 1
+        Button("Tocar a seguir (fila)") { model.queueSong(s.id) }
+        if s.queuedAt != nil {
+            Button("Tirar da fila") { model.unqueueSong(s.id) }
+        }
+        Divider()
+        if seq {
+            Button("Mover para cima") { model.moveSong(s.id, to: idx - 1) }.disabled(idx == 0)
+            Button("Mover para baixo") { model.moveSong(s.id, to: idx + 1) }.disabled(idx >= last)
+            Button("Mover para o início") { model.moveSong(s.id, to: 0) }.disabled(idx == 0)
+            Button("Mover para o fim") { model.moveSong(s.id, to: last) }.disabled(idx >= last)
+            Divider()
+        }
+        Button("Mostrar na timeline") { model.frameSong(s.id) }
+        Button("Renomear…") { model.promptRenameSong(s.id) }
+        Menu("Cor") {
+            ForEach(ClipColor.allCases, id: \.self) { c in
+                Button(c.name) { model.setSongColor(s.id, c) }
+            }
+        }
+        Divider()
+        Button(seq ? "Remover da sequência" : "Desfazer associação", role: .destructive) { model.removeSong(s.id) }
     }
 
     func dragItem(_ id: UUID) -> NSItemProvider {

@@ -129,6 +129,10 @@ struct PlayerApp: App {
                 Button("Agulha B: próxima música (⌥→ ou ⌘→)") { model.moveCue(forward: true) }
                 Button("Limpar agulha B (Esc)") { model.clearCue() }.disabled(model.cue == nil)
                 Divider()
+                Button("Mover música para cima") { model.moveSelectedSong(by: -1) }.keyboardShortcut(.upArrow, modifiers: [.command, .option])
+                    .disabled(model.project.mode != .sequence || model.selectedSongID == nil)
+                Button("Mover música para baixo") { model.moveSelectedSong(by: 1) }.keyboardShortcut(.downArrow, modifiers: [.command, .option])
+                    .disabled(model.project.mode != .sequence || model.selectedSongID == nil)
                 Button("Tocar a seguir (fila)") { model.queueSong() }.keyboardShortcut("f", modifiers: [.command, .option])
                     .disabled(model.selectedSongID == nil)
                 Button("Tirar da fila") { model.unqueueSong() }
