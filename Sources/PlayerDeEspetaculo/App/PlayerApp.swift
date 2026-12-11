@@ -73,6 +73,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let args = CommandLine.arguments
         guard let i = args.firstIndex(of: "--capturar-janela"), i + 1 < args.count else { return }
         let url = URL(fileURLWithPath: args[i + 1])
+        if let k = args.firstIndex(of: "--chave-aos"), k + 1 < args.count, let when = Double(args[k + 1]) {
+            // Vira a chave para a captura (lendo o cabo virtual, mixer mudo, nada gravado nas preferências).
+            DispatchQueue.main.asyncAfter(deadline: .now() + when) { MainActor.assumeIsolated {
+                guard let sw = self.model?.ambient else { return }
+                sw.persist = false
+                self.model?.engine.engine.mainMixerNode.outputVolume = 0
+                if let d = AudioDevices.inputs().first(where: { AudioDevices.isVirtual($0.id) }) { sw.setSource(.input(uid: d.uid)) }
+                sw.seconds = 2
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { MainActor.assumeIsolated { sw.toggle() } }
+            } }
+        }
         if args.contains("--abrir-canais") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { MainActor.assumeIsolated {
                 guard let sw = self.model?.ambient else { return }

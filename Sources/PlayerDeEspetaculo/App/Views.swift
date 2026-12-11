@@ -149,7 +149,7 @@ struct TransportBar: View {
                 .frame(width: 200)
 
             AmbientControl(sw: model.ambient)
-                .frame(width: 150)
+                .frame(width: 230)
 
             Meter(clock: clock, clipped: clock.clipped) { model.engine.resetClip() }
                 .frame(width: 130)

@@ -480,46 +480,82 @@ final class AmbientSwitch: ObservableObject {
 
 // MARK: - Interface
 
-/// Botão da chave na barra de transporte.
+/// Chave na barra de transporte: uma faixa com os dois lados e um botão que desliza de um para o
+/// outro. O botão acompanha a transição de verdade (a posição é o quanto o som já trocou).
 struct AmbientControl: View {
     @ObservedObject var sw: AmbientSwitch
+
+    /// Nome curto do lado do ambiente: a fonte escolhida.
+    private var ambientLabel: String {
+        switch sw.source {
+        case .none: return "Ambiente"
+        case .input(let uid):
+            // Cabo virtual: o que entra por ele é o som do Mac (navegador, players), não "BlackHole".
+            if let d = AudioDevices.inputs().first(where: { $0.uid == uid }), AudioDevices.isVirtual(d.id) { return "Som do Mac" }
+            return sw.sourceName
+        case .spotify, .device: return sw.sourceName
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 4) {
-                Button { sw.toggle() } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: sw.ambient ? "dot.radiowaves.left.and.right" : "theatermasks.fill")
-                        Text(sw.ambient ? "AMBIENTE NO AR" : "Espetáculo no ar")
-                            .font(.system(size: 11, weight: .bold))
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 20)
-                    .padding(.horizontal, 6)
-                    .background(RoundedRectangle(cornerRadius: 5)
-                        .fill(sw.ambient ? Color.yellow.opacity(0.9) : Color.white.opacity(0.1)))
-                    .foregroundStyle(sw.ambient ? Color.black : Color.white)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Chave Espetáculo ⇄ Ambiente (⌥⌘A): transição suave entre o canal do espetáculo e o canal secundário (\(sw.sourceName))")
+                Button { sw.toggle() } label: { track }
+                    .buttonStyle(.plain)
+                    .help("Chave Espetáculo ⇄ Ambiente (⌥⌘A): transição suave entre o canal do espetáculo e o canal secundário (\(sw.sourceName))")
                 Button { sw.showSettings = true } label: { Image(systemName: "slider.horizontal.3") }
                     .buttonStyle(.borderless)
                     .help("Canais: configurar o canal secundário (ambiente)")
             }
-            // Posição da chave: esquerda = espetáculo, direita = ambiente.
-            GeometryReader { g in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.12))
-                    Capsule().fill(Color.yellow.opacity(0.85)).frame(width: max(0, g.size.width * sw.x))
-                }
-            }
-            .frame(height: 3)
-            Text(sw.problem ?? (sw.configured ? "ambiente: \(sw.sourceName) · \(AmbientSwitch.fmt(sw.seconds)) s" : "ambiente: não configurado"))
+            Text(sw.problem ?? status)
                 .font(.system(size: 9))
                 .foregroundStyle(sw.problem == nil ? Color.secondary : Color.orange)
                 .lineLimit(1)
                 .help(sw.problem ?? "")
         }
+    }
+
+    private var status: String {
+        if !sw.configured { return "ambiente: não configurado" }
+        if sw.fading { return sw.ambient ? "passando para o ambiente…" : "voltando ao espetáculo…" }
+        return sw.ambient ? "AMBIENTE NO AR · espetáculo mudo" : "espetáculo no ar · transição de \(AmbientSwitch.fmt(sw.seconds)) s"
+    }
+
+    private var track: some View {
+        GeometryReader { g in
+            let half = g.size.width / 2
+            let x = CGFloat(sw.x)
+            ZStack(alignment: .leading) {
+                // Trilho
+                Capsule().fill(Color.black.opacity(0.35))
+                Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+                // Botão que desliza: verde no espetáculo, amarelo no ambiente
+                Capsule()
+                    .fill(Color(red: 0.25 + 0.75 * sw.x, green: 0.78 + 0.07 * sw.x, blue: 0.38 - 0.18 * sw.x))
+                    .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                    .padding(2)
+                    .frame(width: half)
+                    .offset(x: x * half)
+                // Os dois lados: o texto do lado ativo fica escuro, sobre o botão
+                HStack(spacing: 0) {
+                    side("theatermasks.fill", "Espetáculo", active: 1 - sw.x).frame(width: half)
+                    side("dot.radiowaves.left.and.right", ambientLabel, active: sw.x).frame(width: half)
+                }
+            }
+            .contentShape(Capsule())
+            .animation(.linear(duration: 0.05), value: sw.x)
+        }
+        .frame(height: 24)
+    }
+
+    private func side(_ icon: String, _ text: String, active: Double) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon).font(.system(size: 9, weight: .bold))
+            Text(text).font(.system(size: 10.5, weight: .bold)).lineLimit(1).truncationMode(.tail)
+        }
+        .padding(.horizontal, 6)
+        // De claro e apagado (lado parado) para escuro e cheio (lado no ar)
+        .foregroundStyle(Color(white: active > 0.5 ? 0.05 : 0.85).opacity(active > 0.5 ? 1 : 0.6))
     }
 }
 
