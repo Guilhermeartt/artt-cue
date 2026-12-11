@@ -191,7 +191,7 @@ final class TimelineNSView: NSView {
             l.actions = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull(), "contents": NSNull()]
             layer?.addSublayer(l)
         }
-        registerForDraggedTypes([.string])
+        registerForDraggedTypes([.string, listReorderType])
     }
 
     // MARK: Soltar música da lista Sequência
@@ -200,8 +200,23 @@ final class TimelineNSView: NSView {
     private let dropText = CATextLayer()
 
     private func draggedSongID(_ info: NSDraggingInfo) -> UUID? {
-        guard let str = info.draggingPasteboard.string(forType: .string), str.hasPrefix(songDragPrefix) else { return nil }
-        return UUID(uuidString: String(str.dropFirst(songDragPrefix.count)))
+        songID(in: info.draggingPasteboard)
+    }
+
+    /// Música que a área de arraste carrega (nil se o arraste não veio da lista Sequência).
+    func songID(in pb: NSPasteboard) -> UUID? {
+        if let str = pb.string(forType: .string), str.hasPrefix(songDragPrefix) {
+            return UUID(uuidString: String(str.dropFirst(songDragPrefix.count)))
+        }
+        // macOS 13: a lista do SwiftUI põe no texto só o índice da linha ({"indexes":[n]}), não
+        // o identificador. Vale então a linha indicada; sem isso, a música que começou o arraste.
+        guard pb.types?.contains(listReorderType) == true, let m = model else { return nil }
+        if let d = pb.string(forType: .string)?.data(using: .utf8),
+           let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+           let i = (o["indexes"] as? [Int])?.first, m.project.songs.indices.contains(i) {
+            return m.project.songs[i].id
+        }
+        return m.draggedSong.flatMap { m.project.song($0)?.id }
     }
 
     private func updateDropMarker(_ info: NSDraggingInfo) -> NSDragOperation {
@@ -1648,3 +1663,4 @@ extension TimelineNSView {
 
 /// Texto que a lista Sequência põe no arraste de uma música (seguido do id).
 let songDragPrefix = "artt-cue-song:"
+let listReorderType = NSPasteboard.PasteboardType("com.apple.SwiftUI.listReorder")

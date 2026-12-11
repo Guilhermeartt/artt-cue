@@ -311,6 +311,9 @@ struct SongListPanel: View {
                 }
             }
             .listStyle(.sidebar)
+            // Fundo sólido: no macOS 13 a lista lateral é translúcida e deixava ver a mesa por trás.
+            .scrollContentBackground(.hidden)
+            .background(Color(nsColor: .windowBackgroundColor))
             .contextMenu(forSelectionType: UUID.self) { ids in
                 if let id = ids.first, let s = model.project.song(id) { songMenu(s) }
             } primaryAction: { ids in
@@ -394,7 +397,9 @@ struct SongListPanel: View {
     }
 
     func dragItem(_ id: UUID) -> NSItemProvider {
-        NSItemProvider(object: (songDragPrefix + id.uuidString) as NSString)
+        dragLog("dragItem chamado")
+        model.draggedSong = id
+        return NSItemProvider(object: (songDragPrefix + id.uuidString) as NSString)
     }
 
     func startText(_ s: Song) -> String {

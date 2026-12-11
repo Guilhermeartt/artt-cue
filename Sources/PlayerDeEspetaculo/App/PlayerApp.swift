@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         InputLog.startIfRequested()
         captureIfRequested()
+        dragTestIfRequested()
         MainActor.assumeIsolated {
             HotkeyGuard.install()
             ControllerRemap.install()
@@ -67,6 +68,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 try? rep.representation(using: .png, properties: [:])?.write(to: url)
             }
             exit(0)
+        }
+    }
+
+    /// Diagnóstico: `--teste-arraste <log>` simula, dentro do próprio app, o começo de um arraste
+    /// da 2ª linha da lista e registra se o arraste começou e o que foi para a área de arraste.
+    private func dragTestIfRequested() {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: "--teste-arraste"), i + 1 < args.count else { return }
+        dragLogPath = args[i + 1]
+        dragLog("inicio macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            func find(_ v: NSView) -> NSTableView? {
+                if let t = v as? NSTableView, t.numberOfRows > 2 { return t }
+                for sub in v.subviews { if let t = find(sub) { return t } }
+                return nil
+            }
+            let wins = NSApp.windows.filter { $0.contentView != nil }
+            dragLog("janelas \(NSApp.windows.map { "\(type(of: $0)) vis=\($0.isVisible) cv=\($0.contentView != nil)" }) ativo=\(NSApp.isActive)")
+            guard let (w, t) = wins.lazy.compactMap({ w in find(w.contentView!.superview ?? w.contentView!).map { (w, $0) } }).first
+            else { dragLog("sem tabela"); exit(1) }
+            dragLog("tabela \(type(of: t)) linhas \(t.numberOfRows) tipos registrados \(t.registeredDraggedTypes.map(\.rawValue))")
+            let r = t.convert(t.rect(ofRow: 1), to: nil)
+            var pt = NSPoint(x: r.midX, y: r.midY)
+            var ts = ProcessInfo.processInfo.systemUptime
+            func post(_ type: NSEvent.EventType) {
+                if let e = NSEvent.mouseEvent(with: type, location: pt, modifierFlags: [], timestamp: ts, windowNumber: w.windowNumber,
+                                              context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) {
+                    NSApp.postEvent(e, atStart: false)
+                }
+                ts += 0.03
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+                let pb = NSPasteboard(name: .drag)
+                dragLog("area de arraste: tipos \(pb.types?.map(\.rawValue) ?? []) texto \(pb.string(forType: .string) ?? "nil")")
+                let m = self.model
+                let name = m?.timeline?.songID(in: pb).flatMap { m?.project.song($0)?.name }
+                dragLog("timeline entende: \(name ?? "NADA") (esperado: \(m.map { $0.project.songs[1].name } ?? "?"))")
+                exit(0)
+            }
+            post(.leftMouseDown)
+            for _ in 0..<14 { pt.x += 14; post(.leftMouseDragged) }
+            dragLog("eventos enviados")
         }
     }
 
@@ -198,4 +241,12 @@ struct PlayerApp: App {
             }
         }
     }
+}
+
+var dragLogPath: String?
+func dragLog(_ s: String) {
+    guard let p = dragLogPath else { return }
+    let line = s + "\n"
+    if let h = FileHandle(forWritingAtPath: p) { h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); h.closeFile() }
+    else { try? line.write(toFile: p, atomically: true, encoding: .utf8) }
 }

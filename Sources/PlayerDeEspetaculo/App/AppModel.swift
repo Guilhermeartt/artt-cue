@@ -57,6 +57,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var fileURL: URL?
     @Published private(set) var dirty = false
     @Published var selectedClips: Set<UUID> = []
+    /// Última música arrastada da lista (o macOS 13 não entrega o identificador na área de arraste).
+    var draggedSong: UUID?
     /// Música onde a agulha está (tocando ou parada), para o destaque na lista. Nil num intervalo.
     @Published private(set) var playheadSong: UUID?
     @Published var selectedLink: UUID?
