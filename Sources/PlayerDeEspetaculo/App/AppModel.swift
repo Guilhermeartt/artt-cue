@@ -57,6 +57,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var fileURL: URL?
     @Published private(set) var dirty = false
     @Published var selectedClips: Set<UUID> = []
+    /// Música onde a agulha está (tocando ou parada), para o destaque na lista. Nil num intervalo.
+    @Published private(set) var playheadSong: UUID?
     @Published var selectedLink: UUID?
     @Published var selectedPoint: UUID?
     /// Anotação do roteiro selecionada (editada no painel da direita).
@@ -357,6 +359,8 @@ final class AppModel: ObservableObject {
         clock.peakR = nr
         if clock.clipped != c { clock.clipped = c }
         updateNowPlaying(pos)
+        let here = playingSongID(at: pos)
+        if here != playheadSong { playheadSong = here } // só publica quando muda de música
         recordExecution(pos)
         let n = nextText(pos)
         clock.next = n

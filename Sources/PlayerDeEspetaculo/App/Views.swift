@@ -285,6 +285,8 @@ struct SongListPanel: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 3)
                     .contentShape(Rectangle())
+                    // Destaque discreto da música onde a agulha está.
+                    .listRowBackground(playheadMark(s.id == model.playheadSong))
                     .tag(s.id)
                     // Arrastar para a timeline: a música entra onde for solta (TimelineView).
                     .itemProvider { dragItem(s.id) }
@@ -361,6 +363,18 @@ struct SongListPanel: View {
             Button("Remover da timeline", role: .destructive) { model.removeFromTimeline(s.id) }
         } else {
             Button("Desfazer associação", role: .destructive) { model.removeSong(s.id) }
+        }
+    }
+
+    @ViewBuilder
+    func playheadMark(_ on: Bool) -> some View {
+        if on {
+            HStack(spacing: 0) {
+                RoundedRectangle(cornerRadius: 1.5).fill(Color(nsColor: Palette.playhead)).frame(width: 3)
+                Rectangle().fill(Color.white.opacity(0.06))
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 5))
+            .padding(.horizontal, 6)
         }
     }
 
