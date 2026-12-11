@@ -769,9 +769,10 @@ final class AppModel: ObservableObject {
     }
 
     private func projectChanged() {
-        engine.install(project: project)
+        // O silêncio do Tocar B segue valendo no plano novo (fila ao vivo com a música tocando).
+        silencedNow = silencedNow.filter { project.clip($0) != nil }
+        engine.install(project: project, silencing: silencedNow)
         syncHolds()
-        silencedNow = [] // plano novo: a máscara da troca anterior deixa de valer no motor
         for m in project.media where m.frames > 0 { waveforms.request(path: m.path) }
         selectedClips = selectedClips.filter { project.clip($0) != nil }
         if let l = selectedLink, project.song(l) == nil { selectedLink = nil }
@@ -1110,10 +1111,13 @@ final class AppModel: ObservableObject {
 
     /// Muda a ordem (arraste na lista Sequência). Tocando, só o que ainda não tocou.
     func moveSongs(from: IndexSet, to: Int) {
+        var order = project.songs
+        order.move(fromOffsets: from, toOffset: to)
+        guard order.map(\.id) != project.songs.map(\.id) else { return } // soltou no mesmo lugar
         let ok = editOrder("Tocando, só dá para mudar a ordem das músicas que ainda não começaram. Pause para mexer nas outras.") {
             $0.songs.move(fromOffsets: from, toOffset: to)
         }
-        if ok, let i = from.first, i < project.songs.count || to > 0 {
+        if ok, let i = from.first, project.songs.indices.contains(to > i ? to - 1 : to) {
             let moved = to > i ? project.songs[to - 1] : project.songs[to]
             say("\(moved.name) agora é a \(project.songIndex(moved.id).map { $0 + 1 } ?? 0)ª. ⌘Z desfaz.")
         }

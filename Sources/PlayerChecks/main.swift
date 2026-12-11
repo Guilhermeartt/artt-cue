@@ -402,6 +402,45 @@ func engineCheck(projectURL: URL) throws {
         check(qStart == seq[0].end || p.link(from: p.songs[0].id)?.kind != .cut, "fila no motor: entra onde a 2ª entraria")
         check(got[Int(qStart - t0) + 4800] != 0, "fila no motor: a música pedida soa")
         eng.pause()
+
+        // 6. Tocar B no meio do crossfade (a música que saía fica muda) e fila em seguida:
+        //    o silêncio continua valendo no plano novo; um salto comum o desfaz.
+        eng.install(project: p) // volta ao projeto sem a fila do passo 5
+        _ = try render(8192)
+        let muted: Set<UUID> = [seq[1].id]
+        let t1 = (seq[2].start + seq[1].end) / 2 - sr
+        eng.seek(to: t1, silencing: muted)
+        eng.play()
+        let m1 = try render(8 * Int(chunk))
+        var q2 = p
+        LiveQueue.insert(&q2, song: p.songs[0].id, at: eng.position)
+        eng.install(project: q2, silencing: muted)
+        let m2 = try render(24 * Int(chunk))
+        let plan3 = MixPlan(project: q2)
+        let data3 = try plan3.entries.map { e -> [Float] in
+            try decodeLeft(url: q2.media(e.mediaID)!.url, sourceIn: e.sourceIn, length: e.length, rate: q2.sampleRate)
+        }
+        let ref3 = Mixer.renderOffline(plan: plan3, reader: MemoryClipReader(data: data3), from: t1, frames: m1.count + m2.count,
+                                       mask: CueMask(plan: plan3, silencing: muted)).left
+        let got3 = m1 + m2
+        var d6: Float = 0
+        for i in (ramp + 64)..<got3.count { d6 = max(d6, abs(got3[i] - ref3[i])) }
+        if d6 >= 1e-4 {
+            let fb = ((ramp + 64)..<got3.count).first { abs(got3[$0] - ref3[$0]) > 1e-4 } ?? -1
+            print("  d6: primeira diferença em \(fb) (m1=\(m1.count)), motor \(got3[fb]) ref \(ref3[fb]); t1=\(t1) seq1=\(seq[1].start)-\(seq[1].end) seq2=\(seq[2].start); pos=\(eng.position)")
+        }
+        check(d6 < 1e-4, "fila depois do Tocar B: a música silenciada continua muda no plano novo (\(d6))")
+        // Salto comum: o silêncio trazido deixa de valer (a música volta a soar).
+        let refOpen = Mixer.renderOffline(plan: plan3, reader: MemoryClipReader(data: data3), from: t1, frames: 8 * Int(chunk)).left
+        eng.pause()
+        _ = try render(8192)
+        eng.seek(to: t1)
+        eng.play()
+        let open = try render(8 * Int(chunk))
+        var d7: Float = 0
+        for i in (ramp + 64)..<open.count { d7 = max(d7, abs(open[i] - refOpen[i])) }
+        check(d7 < 1e-4, "salto comum depois disso desfaz o silêncio (\(d7))")
+        eng.pause()
     }
 }
 

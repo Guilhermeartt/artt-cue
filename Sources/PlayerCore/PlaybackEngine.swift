@@ -240,10 +240,14 @@ final class ClipStream {
 public final class PlaybackGraph: ClipSampleReader {
     public let plan: MixPlan
     let streams: [ClipStream?]
+    /// Silêncio da troca de pista (Tocar B) trazido do plano anterior quando o plano muda
+    /// tocando (fila ao vivo); vale até o próximo salto comum.
+    let carriedMask: CueMask?
 
-    init(plan: MixPlan, streams: [ClipStream?]) {
+    init(plan: MixPlan, streams: [ClipStream?], carriedMask: CueMask? = nil) {
         self.plan = plan
         self.streams = streams
+        self.carriedMask = carriedMask
     }
 
     public func read(entry: Int, localFrame: Int64, count: Int, left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>) -> Bool {
@@ -375,6 +379,9 @@ final class RenderState {
     var pendingSeek: Int64 = -1
     var pendingMask: UnsafeMutableRawPointer?
     var activeMask: UnsafeMutableRawPointer?
+    /// Plano cujo silêncio trazido (carriedMask) um salto comum já desfez.
+    var carriedDropped: UnsafeMutableRawPointer?
+    var lastGraph: UnsafeMutableRawPointer?
     let capacity = 4096
     let scratchL: UnsafeMutablePointer<Float>
     let scratchR: UnsafeMutablePointer<Float>
@@ -402,11 +409,13 @@ final class RenderState {
             return
         }
         let graph = Unmanaged<PlaybackGraph>.fromOpaque(raw).takeUnretainedValue()
+        if raw != lastGraph { lastGraph = raw; carriedDropped = nil }
 
         if pendingSeek >= 0 && ramp == 0 {
             position = pendingSeek
             pendingSeek = -1
             activeMask = pendingMask
+            if pendingMask == nil { carriedDropped = raw }
             shared.finished.store(false, ordering: .relaxed)
         }
         let target: Float = (wantPlay && pendingSeek < 0) ? 1 : 0
@@ -431,7 +440,10 @@ final class RenderState {
         while done < n {
             let chunk = min(n - done, capacity)
             let l = outL + done, r = outR + done
-            let mask = activeMask.map { Unmanaged<CueMask>.fromOpaque($0).takeUnretainedValue() }
+            var mask = activeMask.map { Unmanaged<CueMask>.fromOpaque($0).takeUnretainedValue() }
+            if mask == nil || mask!.plan !== graph.plan {
+                mask = raw == carriedDropped ? nil : graph.carriedMask
+            }
             Mixer.render(plan: graph.plan, reader: graph, position: position, frames: chunk,
                          outL: l, outR: r, scratchL: scratchL, scratchR: scratchR, mask: mask)
             var advanced = chunk
@@ -463,6 +475,7 @@ final class RenderState {
             position = pendingSeek
             pendingSeek = -1
             activeMask = pendingMask
+            if pendingMask == nil { carriedDropped = raw }
             shared.finished.store(false, ordering: .relaxed)
         }
         if hitHold {
@@ -542,7 +555,8 @@ public final class PlaybackEngine {
     public var isRunning: Bool { engine.isRunning }
 
     /// Monta o plano a partir do projeto e troca de uma vez.
-    public func install(project: Project) {
+    /// `silencing`: clipes que a troca de pista (Tocar B) mantinha mudos; seguem mudos no plano novo.
+    public func install(project: Project, silencing clipIDs: Set<UUID> = []) {
         configure(sampleRate: project.sampleRate)
         let plan = MixPlan(project: project)
         var used: [String: ClipStream] = [:]
@@ -556,7 +570,8 @@ public final class PlaybackEngine {
             return s
         }
         streamCache = used
-        let g = PlaybackGraph(plan: plan, streams: streams)
+        let carried = clipIDs.isEmpty ? nil : CueMask(plan: plan, silencing: clipIDs)
+        let g = PlaybackGraph(plan: plan, streams: streams, carriedMask: carried.flatMap { $0.isEmpty ? nil : $0 })
         let um = Unmanaged.passRetained(g)
         let old = shared.graph.exchange(um.toOpaque(), ordering: .acquiringAndReleasing)
         if let old { retired.append((Unmanaged<PlaybackGraph>.fromOpaque(old), Date())) }

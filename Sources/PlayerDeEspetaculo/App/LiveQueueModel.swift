@@ -66,7 +66,7 @@ extension AppModel {
             say("↻ \(s.name) já começou. Pause para tirá-la da timeline.")
             return
         }
-        edit(requiresPause: false) { p in LiveQueue.remove(&p, songs: [sid]) }
+        keepingPlayhead { edit(requiresPause: false) { p in LiveQueue.remove(&p, songs: [sid]) } }
         say("↻ \(s.name) saiu da fila.")
     }
 
@@ -74,7 +74,8 @@ extension AppModel {
     func restoreDesignedOrder() {
         let q = LiveQueue.queued(project)
         guard !q.isEmpty else { say("Nada entrou pela fila."); return }
-        edit { p in LiveQueue.remove(&p, songs: Set(q)) }
+        guard !isPlaying else { NSSound.beep(); say("Pause para voltar à ordem desenhada."); return }
+        keepingPlayhead { edit { p in LiveQueue.remove(&p, songs: Set(q)) } }
         say(q.count == 1 ? "A música da fila saiu: voltou a ordem desenhada." : "As \(q.count) músicas da fila saíram: voltou a ordem desenhada.")
     }
 
@@ -91,8 +92,18 @@ extension AppModel {
             say(refusal, seconds: 6)
             return false
         }
-        edit(requiresPause: false, body)
+        keepingPlayhead { edit(requiresPause: false, body) }
         return true
+    }
+
+    /// Parado, a agulha fica na mesma música e no mesmo ponto dela quando a ordem muda.
+    func keepingPlayhead(_ change: () -> Void) {
+        let pos = engine.position
+        let at = isPlaying ? nil : songSpans.last { $0.start <= pos && pos < $0.end }
+        change()
+        guard let a = at, let n = songSpans.first(where: { $0.songID == a.songID }), n.start != a.start else { return }
+        let keep = silencedNow
+        seek(toSeconds: project.seconds(n.start + (pos - a.start)), silencing: keep)
     }
 
     /// Onde a música solta em `seconds` entraria (para a marca durante o arraste).
