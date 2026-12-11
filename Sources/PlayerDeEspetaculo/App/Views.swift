@@ -62,6 +62,7 @@ struct MainView: View {
         .sheet(isPresented: $model.showReport) { ReportSheet() }
         .sheet(isPresented: $model.showMediaSheet) { MediaSheet() }
         .sheet(isPresented: $model.showShortcuts) { ShortcutsSheet() }
+        .background(AmbientSheetHost(sw: model.ambient))
         .sheet(isPresented: $model.showNoteTags) { NoteTagsSheet() }
         .sheet(item: Binding(get: { model.updatePlan.map(UpdatePlanBox.init) }, set: { model.updatePlan = $0?.plan })) { box in
             UpdateSheet(plan: box.plan)
@@ -1145,5 +1146,15 @@ struct ShortcutsSheet: View {
         }
         .padding(20)
         .frame(width: 720, height: 600)
+    }
+}
+
+/// Apresenta a folha dos canais (a chave publica quando abrir).
+struct AmbientSheetHost: View {
+    @EnvironmentObject var model: AppModel
+    @ObservedObject var sw: AmbientSwitch
+
+    var body: some View {
+        Color.clear.sheet(isPresented: $sw.showSettings) { AmbientSettingsSheet(sw: sw).environmentObject(model) }
     }
 }

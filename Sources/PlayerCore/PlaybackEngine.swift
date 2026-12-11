@@ -36,6 +36,23 @@ public final class TransportShared: @unchecked Sendable {
     public let held = Atomic<Int64>(-1)
     /// Contador de callbacks, para medir se o áudio está rodando.
     public let callbacks = Atomic<Int>(0)
+    /// Ganho do canal do espetáculo e do canal secundário (chave Espetáculo ⇄ Ambiente), em Float.
+    public let showGain = Atomic<UInt32>(Float(1).bitPattern)
+    public let auxGain = Atomic<UInt32>(Float(0).bitPattern)
+    /// Maior pico que cada canal mandou para a saída (já com o ganho da chave) desde a última leitura.
+    public let showOutPeak = Atomic<UInt32>(0)
+    public let auxOutPeak = Atomic<UInt32>(0)
+
+    @inline(__always)
+    func notePeak(aux: Bool, _ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>, _ n: Int) {
+        var pk: Float = 0
+        for i in 0..<n { pk = max(pk, abs(l[i]), abs(r[i])) }
+        if aux {
+            if pk > Float(bitPattern: auxOutPeak.load(ordering: .relaxed)) { auxOutPeak.store(pk.bitPattern, ordering: .relaxed) }
+        } else {
+            if pk > Float(bitPattern: showOutPeak.load(ordering: .relaxed)) { showOutPeak.store(pk.bitPattern, ordering: .relaxed) }
+        }
+    }
 }
 
 // MARK: - Blocos decodificados
@@ -375,6 +392,7 @@ public final class HoldList: @unchecked Sendable {
 
 final class RenderState {
     var position: Int64 = 0
+    var showRamp = GainRamp(1)
     var ramp: Float = 0
     var pendingSeek: Int64 = -1
     var pendingMask: UnsafeMutableRawPointer?
@@ -537,12 +555,60 @@ public final class PlaybackEngine {
                   let l = bufs[0].mData?.assumingMemoryBound(to: Float.self),
                   let r = bufs[1].mData?.assumingMemoryBound(to: Float.self) else { return noErr }
             rs.render(frames: Int(frameCount), outL: l, outR: r, shared: sh, rampStep: step)
+            rs.showRamp.apply(l, r, count: Int(frameCount), target: Float(bitPattern: sh.showGain.load(ordering: .relaxed)))
+            sh.notePeak(aux: false, l, r, Int(frameCount))
             return noErr
         }
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: fmt)
         source = node
         if wasRunning { try? engine.start() }
+    }
+
+    // MARK: Canal secundário (ambiente)
+
+    private var auxNode: AVAudioSourceNode?
+    public private(set) var auxRing: AuxRing?
+
+    /// Liga uma fila de som de fora (entrada de áudio) à saída, com ganho próprio (`shared.auxGain`).
+    /// `delay`: folga da fila, em segundos (atraso do canal).
+    public func attachAux(ring: AuxRing, sampleRate rate: Double, delay: Double = 0.06) {
+        detachAux()
+        let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 2, interleaved: false)!
+        let sh = shared
+        let target = max(512, Int(rate * delay))
+        var ramp = GainRamp(0)
+        let node = AVAudioSourceNode(format: fmt) { _, _, frameCount, abl -> OSStatus in
+            let bufs = UnsafeMutableAudioBufferListPointer(abl)
+            guard bufs.count >= 2,
+                  let l = bufs[0].mData?.assumingMemoryBound(to: Float.self),
+                  let r = bufs[1].mData?.assumingMemoryBound(to: Float.self) else { return noErr }
+            ring.read(l, r, count: Int(frameCount), target: target)
+            ramp.apply(l, r, count: Int(frameCount), target: Float(bitPattern: sh.auxGain.load(ordering: .relaxed)))
+            sh.notePeak(aux: true, l, r, Int(frameCount))
+            return noErr
+        }
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: fmt)
+        auxNode = node
+        auxRing = ring
+    }
+
+    public func detachAux() {
+        if let n = auxNode { engine.detach(n) }
+        auxNode = nil
+        auxRing = nil
+    }
+
+    /// Picos mandados à saída por canal desde a última chamada (lê e zera).
+    public func takeChannelPeaks() -> (show: Float, aux: Float) {
+        (Float(bitPattern: shared.showOutPeak.exchange(0, ordering: .relaxed)),
+         Float(bitPattern: shared.auxOutPeak.exchange(0, ordering: .relaxed)))
+    }
+
+    public func setChannelGains(show: Float, aux: Float) {
+        shared.showGain.store(show.bitPattern, ordering: .relaxed)
+        shared.auxGain.store(aux.bitPattern, ordering: .relaxed)
     }
 
     public func start() throws {

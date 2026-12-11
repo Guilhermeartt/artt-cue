@@ -1,6 +1,9 @@
 import SwiftUI
 import AppKit
 import PlayerCore
+import AVFoundation
+import CoreAudio
+import AudioToolbox
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: AppModel?
@@ -14,6 +17,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         captureIfRequested()
         dragTestIfRequested()
         ambientTestIfRequested()
+        if let i = CommandLine.arguments.firstIndex(of: "--teste-spotify"), i + 1 < CommandLine.arguments.count {
+            dragLogPath = CommandLine.arguments[i + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                MainActor.assumeIsolated {
+                    dragLog("Spotify aberto: \(AmbientSwitch.spotifyRunning)")
+                    self.model?.ambient.probeSpotify { lines in lines.forEach { dragLog($0) }; dragLog("fim"); exit(0) }
+                }
+            }
+        }
         MainActor.assumeIsolated {
             HotkeyGuard.install()
             ControllerRemap.install()
@@ -61,9 +73,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let args = CommandLine.arguments
         guard let i = args.firstIndex(of: "--capturar-janela"), i + 1 < args.count else { return }
         let url = URL(fileURLWithPath: args[i + 1])
+        if args.contains("--abrir-canais") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { MainActor.assumeIsolated {
+                guard let sw = self.model?.ambient else { return }
+                sw.persist = false // a captura mostra a tela com o cabo virtual, sem gravar essa escolha
+                if let d = AudioDevices.inputs().first(where: { AudioDevices.isVirtual($0.id) }) { sw.setSource(.input(uid: d.uid)) }
+                sw.showSettings = true
+            } }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
             if let w = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
-               let v = w.contentView?.superview ?? w.contentView,
+               let v = (w.attachedSheet ?? w).contentView?.superview ?? (w.attachedSheet ?? w).contentView,
                let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
                 v.cacheDisplay(in: v.bounds, to: rep)
                 try? rep.representation(using: .png, properties: [:])?.write(to: url)
@@ -114,30 +134,109 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Diagnóstico: `--teste-ambiente <log>` vira a chave para o ambiente e de volta, sem fonte,
-    /// e registra o volume do espetáculo a cada passo.
+    /// Autoteste do canal secundário: `--teste-canal <log>`. Sem som na saída (o mixer fica mudo):
+    /// o app toca um tom dentro do aparelho virtual (BlackHole), lê esse tom pela entrada, vira a
+    /// chave para o ambiente e de volta, e registra o que cada canal mandou para a saída.
+    private var toneEngine: AVAudioEngine?
+
     private func ambientTestIfRequested() {
         let args = CommandLine.arguments
-        guard let i = args.firstIndex(of: "--teste-ambiente"), i + 1 < args.count else { return }
+        guard let i = args.firstIndex(of: "--teste-canal"), i + 1 < args.count else { return }
         dragLogPath = args[i + 1]
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
             MainActor.assumeIsolated {
-                guard let sw = self.model?.ambient else { exit(1) }
-                sw.source = .test
-                sw.seconds = 1
-                sw.log = { dragLog($0) }
-                dragLog("-> ambiente")
-                sw.toggle()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-                    MainActor.assumeIsolated {
-                        dragLog("mixer=\(self.model?.engine.engine.mainMixerNode.outputVolume ?? -1) -> espetaculo")
-                        sw.toggle()
+                guard let model = self.model else { exit(1) }
+                let sw = model.ambient
+                sw.persist = false
+                sw.log = { if !$0.hasPrefix("x=") { dragLog($0) } }
+                model.engine.engine.mainMixerNode.outputVolume = 0 // teste em silêncio
+                let cable = AudioDevices.inputs().first(where: { AudioDevices.isVirtual($0.id) && $0.name.contains("BlackHole") })
+                // Sem cabo virtual, o teste lê uma entrada física (microfone): confere só a leitura e a chave.
+                guard let dev = cable ?? AudioDevices.inputs().first(where: { !AudioDevices.isVirtual($0.id) && !$0.name.contains("iPhone") && $0.name.lowercased().contains("micro") })
+                        else { dragLog("sem entrada de áudio: teste não rodou"); exit(2) }
+                dragLog("macOS \(ProcessInfo.processInfo.operatingSystemVersionString) · entrada \(dev.name) · saída do espetáculo \(model.outputs.first { $0.id == model.outputID }?.name ?? "?")")
+                if cable == nil { dragLog("sem cabo virtual: lendo \(dev.name), sem tom e sem roteamento") }
+                // Tom de 440 Hz tocado direto no aparelho virtual (faz o papel do navegador).
+                let tone = AVAudioEngine()
+                let fmt = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+                var phase = 0.0
+                let src = AVAudioSourceNode(format: fmt) { _, _, n, abl -> OSStatus in
+                    let b = UnsafeMutableAudioBufferListPointer(abl)
+                    for k in 0..<Int(n) {
+                        let v = Float(sin(phase)) * 0.25
+                        phase += 2 * .pi * 440 / 48_000
+                        for ch in b { ch.mData!.assumingMemoryBound(to: Float.self)[k] = v }
                     }
+                    return noErr
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3.4) {
-                    MainActor.assumeIsolated { dragLog("mixer=\(self.model?.engine.engine.mainMixerNode.outputVolume ?? -1) fim") }
-                    exit(0)
+                tone.attach(src)
+                tone.connect(src, to: tone.mainMixerNode, format: fmt)
+                var id = dev.id
+                let st = AudioUnitSetProperty(tone.outputNode.audioUnit!, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                              &id, UInt32(MemoryLayout<AudioDeviceID>.size))
+                if cable != nil {
+                    do { try tone.start() } catch { dragLog("tom não começou: \(error)"); exit(3) }
+                    self.toneEngine = tone
+                    dragLog("tom de 440 Hz (pico 0,25) tocando em \(dev.name) (st \(st))")
                 }
+                sw.seconds = 1
+                sw.setSource(.input(uid: dev.uid))
+                model.play()
+
+                @MainActor func report(_ what: String) {
+                    let pk = model.engine.takeChannelPeaks()
+                    dragLog(String(format: "%@: chave x=%.2f · espetáculo→saída %.3f · ambiente→saída %.3f · chegando %.3f · fila %d · faltas %d · %@",
+                                   what, sw.x, pk.show, pk.aux, sw.inputPeak, sw.capture.ring.available,
+                                   sw.capture.ring.underruns.load(ordering: .relaxed), sw.problem ?? "pronto"))
+                }
+                func at(_ t: Double, _ body: @escaping @MainActor () -> Void) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { body() } }
+                }
+                // Espera a permissão de Microfone (pode aparecer o pedido do macOS) por até 60 s.
+                var waited = 0.0
+                @MainActor func begin() {
+                    guard sw.capture.isRunning else {
+                        waited += 1
+                        if waited == 1 { dragLog("aguardando a leitura da entrada (\(sw.problem ?? "pedido de permissão de Microfone?"))") }
+                        if waited > 60 { dragLog("a entrada não ligou: \(sw.problem ?? "sem resposta")"); exit(4) }
+                        at(1) { begin() }
+                        return
+                    }
+                    at(1.0) { _ = model.engine.takeChannelPeaks() }
+                    at(2.0) { report("1 chave no espetáculo, espetáculo tocando") }
+                    at(2.1) { sw.toggle() }
+                    at(2.6) { report("2 no meio da transição") }
+                    at(3.4) { _ = model.engine.takeChannelPeaks() }
+                    at(4.4) { report("3 chave no ambiente") }
+                    at(4.5) { sw.level = 0.5 }
+                    at(4.8) { _ = model.engine.takeChannelPeaks() }
+                    at(5.6) { report("4 ambiente com volume 50%") ; sw.level = 1 }
+                    at(5.7) { sw.toggle() }
+                    at(7.0) { _ = model.engine.takeChannelPeaks() }
+                    at(8.0) { report("5 de volta ao espetáculo") }
+                    // Som do Mac para o cabo virtual: a saída do espetáculo tem de continuar a mesma e tocando.
+                    if cable != nil { at(8.2) {
+                        let before = model.engine.currentOutputDevice()
+                        sw.routeSystem(true)
+                        dragLog("7 som do Mac mandado para o cabo: saída do Mac = \(sw.systemOutputName) · roteado \(sw.systemRouted)")
+                        at(2.0) {
+                            _ = model.engine.takeChannelPeaks()
+                            at(1.0) {
+                                let same = model.engine.currentOutputDevice() == before
+                                report("8 com o som do Mac no cabo (saída do espetáculo \(same ? "igual" : "MUDOU") · motor \(model.engine.isRunning ? "rodando" : "PARADO") · \(model.isPlaying ? "tocando" : "PAUSADO"))")
+                                sw.routeSystem(false)
+                                dragLog("9 som do Mac devolvido: saída do Mac = \(sw.systemOutputName)")
+                            }
+                        }
+                    } }
+                    at(12.5) { _ = model.engine.takeChannelPeaks() }
+                    at(13.5) {
+                        report("10 depois de devolver (saída do espetáculo \(model.outputs.first { $0.id == model.engine.currentOutputDevice() }?.name ?? "?") · \(model.isPlaying ? "tocando" : "PAUSADO"))")
+                    }
+                    for k in 0..<4 { at(15 + Double(k) * 5) { report("6 fila ao longo do tempo (\(15 + k * 5) s)") } }
+                    at(36) { dragLog("fim"); exit(0) }
+                }
+                begin()
             }
         }
     }
@@ -145,6 +244,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
         return MainActor.assumeIsolated { model.confirmDiscard() } ? .terminateNow : .terminateCancel
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated { model?.ambient.releaseRoutingOnQuit() }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -203,7 +306,7 @@ struct PlayerApp: App {
                 Button("Mostrar reprodução") { model.showPlayback() }.keyboardShortcut("l")
                 Toggle("Acompanhar a agulha", isOn: $model.follow)
                 Divider()
-                AmbientMenu(sw: model.ambient, outputs: model.outputs, showOutput: model.outputID)
+                AmbientMenu(sw: model.ambient)
                 Divider()
                 Toggle("Roda do controle pelo Bluetooth (apertar e girar)", isOn: Binding(get: { model.controllerBluetooth },
                                                                      set: { v in Task { @MainActor in model.setControllerBluetooth(v) } }))

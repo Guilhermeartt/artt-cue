@@ -21,6 +21,11 @@ final class AudioDevices {
         }
         listener = block
         AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, DispatchQueue.main, block)
+        // Também quando a saída de som do Mac muda (o espetáculo não pode ir atrás dela).
+        var def = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                             mScope: kAudioObjectPropertyScopeGlobal,
+                                             mElement: kAudioObjectPropertyElementMain)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &def, DispatchQueue.main, block)
     }
 
     static func outputs() -> [OutputDevice] {
@@ -40,6 +45,33 @@ final class AudioDevices {
         }
     }
 
+    /// Entradas de áudio (para o canal secundário): aparelhos com canais de entrada.
+    static func inputs() -> [OutputDevice] {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr else { return [] }
+        var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &ids) == noErr else { return [] }
+        return ids.compactMap { id in
+            guard channels(id, scope: kAudioDevicePropertyScopeInput) > 0 else { return nil }
+            let name = string(id, kAudioObjectPropertyName) ?? "Entrada \(id)"
+            if name.hasPrefix("CADefaultDeviceAggregate") { return nil }
+            return OutputDevice(id: id, uid: string(id, kAudioDevicePropertyDeviceUID) ?? "\(id)", name: name)
+        }
+    }
+
+    /// Aparelhos virtuais (BlackHole, Loopback…) servem para levar o som de outro programa até o app.
+    static func isVirtual(_ id: AudioDeviceID) -> Bool {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyTransportType,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var t = UInt32(0)
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &t) == noErr && t == kAudioDeviceTransportTypeVirtual
+    }
+
     static func defaultOutput() -> AudioDeviceID? {
         var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
                                               mScope: kAudioObjectPropertyScopeGlobal,
@@ -48,6 +80,17 @@ final class AudioDevices {
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
         let st = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &id)
         return st == noErr && id != 0 ? id : nil
+    }
+
+    /// Troca a saída de som do Mac (a mesma escolha de Ajustes do Sistema › Som › Saída).
+    @discardableResult
+    static func setDefaultOutput(_ id: AudioDeviceID) -> Bool {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var dev = id
+        return AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil,
+                                          UInt32(MemoryLayout<AudioDeviceID>.size), &dev) == noErr
     }
 
     static func nominalSampleRate(_ id: AudioDeviceID) -> Double? {
@@ -68,9 +111,11 @@ final class AudioDevices {
         return AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &frames) == noErr ? frames : nil
     }
 
-    private static func outputChannels(_ id: AudioDeviceID) -> Int {
+    private static func outputChannels(_ id: AudioDeviceID) -> Int { channels(id, scope: kAudioDevicePropertyScopeOutput) }
+
+    static func channels(_ id: AudioDeviceID, scope: AudioObjectPropertyScope) -> Int {
         var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration,
-                                              mScope: kAudioDevicePropertyScopeOutput,
+                                              mScope: scope,
                                               mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(id, &addr, 0, nil, &size) == noErr, size > 0 else { return 0 }

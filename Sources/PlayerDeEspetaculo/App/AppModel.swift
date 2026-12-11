@@ -122,7 +122,7 @@ final class AppModel: ObservableObject {
     let engine = PlaybackEngine()
     let waveforms = WaveformStore()
     let devices = AudioDevices()
-    /// Protótipo: chave Espetáculo ⇄ Ambiente.
+    /// Chave Espetáculo ⇄ Ambiente (canal secundário).
     let ambient = AmbientSwitch()
     weak var timeline: TimelineNSView?
 
@@ -151,7 +151,12 @@ final class AppModel: ObservableObject {
     init() {
         project = Project(name: "Sem título", sampleRate: 48_000, mode: .sequence)
         waveforms.updated = { [weak self] in self?.timeline?.needsDisplay = true }
-        devices.changed = { [weak self] in self?.refreshOutputs() }
+        devices.changed = { [weak self] in
+            guard let self else { return }
+            self.repinShowOutput()
+            self.refreshOutputs()
+            self.ambient.devicesChanged()
+        }
         engine.configurationChanged = { [weak self] in self?.handleEngineConfigurationChange() }
         refreshOutputs()
         ambient.engine = engine
@@ -160,6 +165,9 @@ final class AppModel: ObservableObject {
         engine.install(project: project)
         syncHolds()
         startEngine()
+        restoreShowOutput()
+        ambient.activate()
+        ambient.restoreRouting()
         installKeyMonitor()
         setupController()
         let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
@@ -447,12 +455,46 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Fixa a saída do espetáculo: a última escolhida; sem escolha, a saída do Mac, desde que não
+    /// seja um aparelho virtual. Fixada, ela não muda quando a saída de som do Mac muda.
+    private func restoreShowOutput() {
+        let saved = UserDefaults.standard.string(forKey: "saida.espetaculo")
+        let current = outputID
+        var pick = outputs.first { $0.uid == saved }
+        if pick == nil, let c = current, AudioDevices.isVirtual(c) {
+            pick = outputs.first { !AudioDevices.isVirtual($0.id) }
+        }
+        if pick == nil { pick = outputs.first { $0.id == current } }
+        guard let p = pick, engine.setOutputDevice(p.id) else { return }
+        pinnedOutputUID = p.uid
+        outputID = p.id
+        startEngine()
+    }
+
+    /// Saída em que o espetáculo fica preso (UID do aparelho).
+    private var pinnedOutputUID: String?
+
+    /// O motor de áudio segue a saída de som do Mac quando ela muda. Se a saída do espetáculo
+    /// continua conectada, volta para ela na hora, sem pausar. Devolve true se ficou tudo certo.
+    @discardableResult
+    private func repinShowOutput() -> Bool {
+        guard let uid = pinnedOutputUID, let dev = AudioDevices.outputs().first(where: { $0.uid == uid }) else { return false }
+        if engine.currentOutputDevice() == dev.id && engine.isRunning { return true }
+        guard engine.setOutputDevice(dev.id) else { return false }
+        outputID = dev.id
+        startEngine()
+        return engine.isRunning
+    }
+
     func selectOutput(_ id: AudioDeviceID) {
         let wasPlaying = isPlaying
         if wasPlaying { pause() }
         if engine.setOutputDevice(id) {
             outputID = id
+            pinnedOutputUID = outputs.first { $0.id == id }?.uid
+            UserDefaults.standard.set(pinnedOutputUID, forKey: "saida.espetaculo")
             startEngine()
+            ambient.devicesChanged()
             if case .outputLost = transport { transport = project.clips.isEmpty ? .empty : .paused }
             say("Saída: \(outputs.first { $0.id == id }?.name ?? "?"). Tocar retoma em \(Timecode.format(project.seconds(engine.position))).")
         } else {
@@ -471,6 +513,11 @@ final class AppModel: ObservableObject {
 
     private func handleEngineConfigurationChange() {
         // O sistema para o motor quando a saída muda ou some.
+        if repinShowOutput() {
+            refreshOutputs()
+            ambient.devicesChanged()
+            return
+        }
         if !engine.isRunning {
             outputLost("A saída de áudio mudou ou foi desconectada.")
             refreshOutputs()

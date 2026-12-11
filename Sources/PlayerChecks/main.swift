@@ -782,5 +782,86 @@ do {
     try? fm.removeItem(at: dir)
 }
 
+// MARK: Canal secundário (ambiente) e chave Espetáculo ⇄ Ambiente
+do {
+    // Simula entrada e saída com relógios próprios: `inRate` amostras entram por segundo e
+    // `outRate` saem, em blocos de tamanhos diferentes. Devolve o que saiu e as faltas.
+    func run(inRate: Double, outRate: Double, seconds: Double, target: Int = 2880) -> (out: [Float], under: Int, maxFill: Int) {
+        let ring = AuxRing()
+        var out: [Float] = []
+        var phase = 0.0
+        var tIn = 0.0, tOut = 0.0
+        let inBlock = 512, outBlock = 470
+        var l = [Float](repeating: 0, count: 2048), r = [Float](repeating: 0, count: 2048)
+        var ol = [Float](repeating: 0, count: 2048), or = [Float](repeating: 0, count: 2048)
+        var maxFill = 0
+        while tOut < seconds {
+            if tIn <= tOut {
+                for i in 0..<inBlock { l[i] = Float(sin(phase)); r[i] = l[i]; phase += 2 * .pi * 440 / 48_000 }
+                ring.write(l, r, count: inBlock)
+                tIn += Double(inBlock) / inRate
+            } else {
+                ring.read(&ol, &or, count: outBlock, target: target)
+                out.append(contentsOf: ol[0..<outBlock])
+                tOut += Double(outBlock) / outRate
+                maxFill = max(maxFill, ring.available)
+            }
+        }
+        return (out, ring.underruns.load(ordering: .relaxed), maxFill)
+    }
+    // Maior salto entre amostras vizinhas depois do começo: um seno de 440 Hz anda no máximo
+    // 0,058 por amostra; um corte ou repetição apareceria como salto maior.
+    func maxJump(_ x: [Float]) -> Float {
+        guard let first = x.firstIndex(where: { $0 != 0 }) else { return 9 }
+        var m: Float = 0
+        for i in (first + 1)..<x.count { m = max(m, abs(x[i] - x[i - 1])) }
+        return m
+    }
+    let same = run(inRate: 48_000, outRate: 48_000, seconds: 20)
+    check(same.under == 0, "canal secundário: relógios iguais, sem faltas (\(same.under))")
+    check(maxJump(same.out) < 0.06, "canal secundário: som contínuo com relógios iguais (\(maxJump(same.out)))")
+    // 500 ppm de diferença é dez vezes o pior caso entre dois aparelhos reais.
+    let fast = run(inRate: 48_024, outRate: 48_000, seconds: 120)
+    check(fast.under == 0 && fast.maxFill < 12_000, "canal secundário: entrada mais rápida não acumula atraso (fila máx. \(fast.maxFill), faltas \(fast.under))")
+    check(maxJump(fast.out) < 0.065, "canal secundário: correção de deriva sem estalo (\(maxJump(fast.out)))")
+    let slow = run(inRate: 47_976, outRate: 48_000, seconds: 120)
+    check(slow.under == 0, "canal secundário: entrada mais lenta não seca a fila (faltas \(slow.under))")
+    check(maxJump(slow.out) < 0.065, "canal secundário: entrada lenta sem estalo (\(maxJump(slow.out)))")
+
+    // Entrada que para e volta: silêncio enquanto falta, e retoma com a folga do alvo.
+    let ring = AuxRing()
+    var one = [Float](repeating: 0.5, count: 4096), o1 = [Float](repeating: 9, count: 1024), o2 = [Float](repeating: 9, count: 1024)
+    ring.read(&o1, &o2, count: 1024, target: 2880)
+    check(o1.allSatisfy { $0 == 0 }, "canal secundário: fila vazia dá silêncio")
+    ring.write(one, one, count: 4096)
+    ring.read(&o1, &o2, count: 1024, target: 2880)
+    check(o1.allSatisfy { $0 == 0.5 } && ring.available == 2880 - 1024, "canal secundário: começa com a folga do alvo (\(ring.available))")
+    ring.read(&o1, &o2, count: 1024, target: 2880)
+    ring.read(&o1, &o2, count: 1024, target: 2880)
+    check(o1.allSatisfy { $0 == 0 } && ring.underruns.load(ordering: .relaxed) == 1, "canal secundário: entrada parada vira silêncio, sem lixo")
+    one = [Float](repeating: 0.25, count: 4096)
+    ring.write(one, one, count: 4096)
+    ring.read(&o1, &o2, count: 1024, target: 2880)
+    check(o1.allSatisfy { $0 == 0.25 }, "canal secundário: retoma só com som novo")
+    check(abs(ring.takePeak() - 0.5) < 1e-6 && ring.takePeak() == 0, "canal secundário: medidor lê e zera")
+
+    // Rampa de ganho: chega ao alvo no fim do bloco, sem degrau maior que o passo.
+    var g = GainRamp(1)
+    var a = [Float](repeating: 1, count: 480), b = [Float](repeating: 1, count: 480)
+    g.apply(&a, &b, count: 480, target: 0)
+    var step: Float = 0
+    for i in 1..<480 { step = max(step, abs(a[i] - a[i - 1])) }
+    check(a[479] == 0 && step < 1.0 / 400, "rampa de ganho: desce suave até zero (passo \(step))")
+    a = [Float](repeating: 1, count: 480)
+    g.apply(&a, &b, count: 480, target: 0)
+    check(a.allSatisfy { $0 == 0 }, "rampa de ganho: fica no alvo")
+
+    // Chave: extremos exatos e potência constante no caminho.
+    check(Crossfade.gains(0) == (1, 0) && Crossfade.gains(1) == (0, 1), "chave: nos extremos um lado fica totalmente mudo")
+    var worst: Float = 0
+    for i in 0...100 { let q = Crossfade.gains(Double(i) / 100); worst = max(worst, abs(q.show * q.show + q.ambient * q.ambient - 1)) }
+    check(worst < 1e-5, "chave: potência constante na transição (\(worst))")
+}
+
 print("\n\(passes) verificação(ões) ok, \(failures) falha(s).")
 exit(failures == 0 ? 0 : 1)
