@@ -22,7 +22,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
                 MainActor.assumeIsolated {
                     dragLog("Spotify aberto: \(AmbientSwitch.spotifyRunning)")
-                    self.model?.ambient.probeSpotify { lines in lines.forEach { dragLog($0) }; dragLog("fim"); exit(0) }
+                    // Ciclo de verdade, quase inaudível: Spotify a 4%, ARTT Cue mudo. Só se ele estiver parado.
+                    guard let model = self.model else { exit(1) }
+                    let sw = model.ambient
+                    sw.persist = false
+                    sw.testFull = 0.04
+                    sw.log = { if !$0.hasPrefix("x=") { dragLog($0) } }
+                    sw.say = { dragLog("aviso: \($0)") }
+                    model.engine.engine.mainMixerNode.outputVolume = 0
+                    sw.setSource(.spotify)
+                    sw.seconds = 2
+                    @MainActor func note(_ w: String) {
+                        sw.readSpotify { st, v in
+                            dragLog(String(format: "%@: x=%.2f · espetáculo %@ em %.2f s · Spotify %@, volume %@", w, sw.x,
+                                           model.isPlaying ? "TOCANDO" : "PAUSADO", model.project.seconds(model.engine.position), st, v))
+                        }
+                    }
+                    func at(_ t: Double, _ body: @escaping @MainActor () -> Void) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { body() } }
+                    }
+                    sw.readSpotify { st, v in
+                        dragLog("antes: Spotify \(st), volume \(v)")
+                        guard st.contains("paused") || st.contains("stopped") || st.contains("kPSp") || st.contains("kPSS") else {
+                            dragLog("o Spotify não está parado: teste não roda"); dragLog("fim"); exit(0)
+                        }
+                        model.play()
+                        at(3) { dragLog(String(format: "clique em %.2f s", model.project.seconds(model.engine.position))); sw.toggle() }
+                        at(4.5) { note("no meio da ida") }
+                        at(8) { note("no ambiente") }
+                        at(9) { sw.toggle() }
+                        at(10) { note("no meio da volta") }
+                        at(13) { note("de volta") }
+                        at(15) { dragLog("fim"); exit(0) }
+                    }
                 }
             }
         }
@@ -274,7 +306,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated { model?.ambient.releaseRoutingOnQuit() }
+        MainActor.assumeIsolated {
+            model?.ambient.settleOnQuit()
+            model?.ambient.releaseRoutingOnQuit()
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

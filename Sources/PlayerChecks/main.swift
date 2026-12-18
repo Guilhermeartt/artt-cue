@@ -860,6 +860,10 @@ do {
     check(Crossfade.gains(0) == (1, 0) && Crossfade.gains(1) == (0, 1), "chave: nos extremos um lado fica totalmente mudo")
     var worst: Float = 0
     for i in 0...100 { let q = Crossfade.gains(Double(i) / 100); worst = max(worst, abs(q.show * q.show + q.ambient * q.ambient - 1)) }
+    check(Crossfade.resumePoint(pausedAt: 480_000, fade: 96_000, floor: 0) == 384_000, "volta do ambiente: recua o tempo da transição")
+    check(Crossfade.resumePoint(pausedAt: 480_000, fade: 96_000, floor: 450_000) == 450_000, "volta do ambiente: não passa do começo desta reprodução (Tocar B, parada)")
+    check(Crossfade.resumePoint(pausedAt: 40_000, fade: 96_000, floor: 0) == 0, "volta do ambiente: não passa do início do espetáculo")
+    check(Crossfade.resumePoint(pausedAt: 100, fade: 96_000, floor: 500) == 100, "volta do ambiente: começo desconhecido não move a agulha")
     check(worst < 1e-5, "chave: potência constante na transição (\(worst))")
 }
 

@@ -60,6 +60,11 @@ final class AmbientSwitch: ObservableObject {
     }
     let progress = AmbientProgress()
     @Published private(set) var fading = false
+    /// A chave virou, mas o Spotify ainda não confirmou que está tocando: o espetáculo segue cheio.
+    @Published private(set) var calling = false
+    private var callID = 0
+    /// Autoteste: volume fixo e baixo, no lugar do volume do Spotify.
+    var testFull: Double?
     @Published private(set) var source: AmbientSource
     /// O espetáculo estava tocando e a chave o pausou ao chegar no ambiente: na volta, ele retoma.
     @Published var showPausedBySwitch = false
@@ -123,7 +128,7 @@ final class AmbientSwitch: ObservableObject {
 
     /// Troca a fonte do canal secundário. Só com a chave no espetáculo.
     func setSource(_ s: AmbientSource) {
-        guard x == 0, s != source else { return }
+        guard x == 0, !ambient, s != source else { return }
         if systemRouted { routeSystem(false) } // devolve o som do Mac antes de largar o cabo virtual
         source = s
         store(s.key, forKey: "ambiente.fonte")
@@ -305,10 +310,30 @@ final class AmbientSwitch: ObservableObject {
                 if let p = problem { fail(p); return }
             case .none: break
             }
-            if x == 0 { prepareSource() }
+            if x == 0 {
+                prepareSource()
+                if case .spotify = source { // começa quando o Spotify confirmar (callSpotify)
+                    ambient = true
+                    calling = true
+                    return
+                }
+            }
+        } else if calling {
+            // Desistiu antes de o Spotify responder: o espetáculo nem chegou a descer.
+            calling = false
+            callID += 1
+            ambient = false
+            finishSource()
+            say?("Chave: segue o ESPETÁCULO.")
+            return
         }
         ambient = on
-        say?(on ? "Chave: AMBIENTE (\(sourceName)) em \(Self.fmt(seconds)) s. No fim, o espetáculo pausa."
+        startFade()
+    }
+
+    private func startFade() {
+        let on = ambient
+        say?(on ? "Chave: AMBIENTE (\(sourceName)) em \(Self.fmt(seconds)) s." + (showIsPlaying?() == true ? " No fim, o espetáculo pausa." : "")
                 : "Chave: ESPETÁCULO em \(Self.fmt(seconds)) s.")
         if !on && showPausedBySwitch {
             // Retoma de onde parou, já no começo da subida.
@@ -355,7 +380,7 @@ final class AmbientSwitch: ObservableObject {
             engine?.setChannelGains(show: g.show, aux: g.ambient * Float(level))
         case .spotify, .device, .none:
             engine?.setChannelGains(show: g.show, aux: 0)
-            send(level: Double(g.ambient) * full)
+            send(level: Double(g.ambient) * (testFull ?? full))
         }
         log?(String(format: "x=%.2f espetaculo=%.3f ambiente=%.3f", x, g.show, g.ambient))
     }
@@ -368,23 +393,7 @@ final class AmbientSwitch: ObservableObject {
         pendingLevel = nil
         switch source {
         case .spotify:
-            queue.async { [weak self] in
-                let v = Self.spotify("sound volume").flatMap { Double($0) }
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    if let v, v > 5 {
-                        // O Spotify costuma devolver 1 a menos do que recebeu: sem esta folga, o
-                        // volume cairia um pouco a cada ida e volta da chave.
-                        if abs(v - self.full * 100) > 1.5 { self.full = v / 100; self.store(self.full, forKey: "ambiente.volume") }
-                    }
-                    else if v == nil {
-                        self.problem = "O Spotify não respondeu. Em Ajustes do Sistema › Privacidade e Segurança › Automação, permita que o ARTT Cue controle o Spotify."
-                        self.say?(self.problem!)
-                    }
-                }
-                _ = Self.spotify(nil, command: "set sound volume to 0")
-                _ = Self.spotify(nil, command: "play")
-            }
+            callSpotify()
         case .device(let uid):
             if let id = Self.outputID(uid), let v = Self.deviceVolume(id), v > 0.05 {
                 full = Double(v)
@@ -392,6 +401,68 @@ final class AmbientSwitch: ObservableObject {
             }
         case .input, .none: break
         }
+    }
+
+    /// Manda o Spotify tocar no mudo e só então libera a transição. Se ele não responder ou não
+    /// começar, a chave volta e o espetáculo segue: a sala nunca fica em silêncio por causa disso.
+    private func callSpotify() {
+        callID += 1
+        let id = callID
+        queue.async { [weak self] in
+            let t0 = Date()
+            let v = Self.spotify("sound volume").flatMap { Double($0) }
+            var playing = false
+            if v != nil {
+                _ = Self.spotify(nil, command: "set sound volume to 0")
+                _ = Self.spotify(nil, command: "play")
+                for _ in 0..<12 {
+                    let st = Self.spotify("player state") ?? ""
+                    if st.contains("playing") || st.contains("kPSP") { playing = true; break }
+                    Thread.sleep(forTimeInterval: 0.12)
+                }
+            }
+            let took = Date().timeIntervalSince(t0)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                // O volume em que ele estava é o volume cheio. O Spotify costuma devolver 1 a menos do
+                // que recebeu: sem a folga, o volume cairia um pouco a cada ida e volta da chave.
+                if let v, v > 5, abs(v - self.full * 100) > 1.5 { self.full = v / 100; self.store(self.full, forKey: "ambiente.volume") }
+                self.log?(String(format: "Spotify: volume %@, tocando %@, resposta em %.2f s", v.map { "\(Int($0))" } ?? "sem resposta", playing ? "sim" : "não", took))
+                guard id == self.callID, self.calling else { return }
+                if playing { self.calling = false; self.startFade(); return }
+                self.giveUpCall(v == nil
+                    ? "O Spotify não respondeu. Em Ajustes do Sistema › Privacidade e Segurança › Automação, permita que o ARTT Cue controle o Spotify."
+                    : "O Spotify não começou a tocar. Escolha uma música nele e vire a chave de novo.", restore: v != nil)
+            }
+        }
+        // Sem resposta nenhuma (Spotify travado ou pedido de permissão na tela): desiste.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.calling, id == self.callID else { return }
+                self.giveUpCall("O Spotify não respondeu a tempo. O espetáculo segue no ar; confira o Spotify e vire a chave de novo.", restore: true)
+            }
+        }
+    }
+
+    private func giveUpCall(_ text: String, restore: Bool) {
+        calling = false
+        callID += 1
+        ambient = false
+        if restore { finishSource() }
+        fail(text)
+    }
+
+    /// Ao fechar o app: se a transição estava no meio, o Spotify não pode ficar com o volume baixo.
+    func settleOnQuit() {
+        guard case .spotify = source, calling || fading, Self.spotifyRunning else { return }
+        let v = Int((full * 100).rounded()), stay = ambient && !calling
+        let done = DispatchSemaphore(value: 0)
+        queue.async {
+            if !stay { _ = Self.spotify(nil, command: "pause") }
+            _ = Self.spotify(nil, command: "set sound volume to \(v)")
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + 2)
     }
 
     /// Ao voltar para o espetáculo: o Spotify pausa e o volume dele volta ao que era.
@@ -447,21 +518,11 @@ final class AmbientSwitch: ObservableObject {
         }
     }
 
-    /// Autoteste: lê o volume do Spotify, muda, confere e devolve. Não manda tocar.
-    func probeSpotify(_ done: @escaping ([String]) -> Void) {
+    /// Autoteste: estado e volume do Spotify agora.
+    func readSpotify(_ done: @escaping @MainActor (String, String) -> Void) {
         queue.async {
-            var out: [String] = []
-            let v0 = Self.spotify("sound volume")
-            out.append("volume lido: \(v0 ?? "SEM RESPOSTA (permissão de Automação?)")")
-            out.append("estado: \(Self.spotify("player state") ?? "sem resposta")")
-            if let v0, let n = Int(v0) {
-                let t = n >= 50 ? n - 20 : n + 20
-                _ = Self.spotify(nil, command: "set sound volume to \(t)")
-                out.append("pedi \(t), ficou \(Self.spotify("sound volume") ?? "?")")
-                _ = Self.spotify(nil, command: "set sound volume to \(n)")
-                out.append("devolvi \(n), ficou \(Self.spotify("sound volume") ?? "?")")
-            }
-            DispatchQueue.main.async { done(out) }
+            let st = Self.spotify("player state") ?? "sem resposta", v = Self.spotify("sound volume") ?? "?"
+            DispatchQueue.main.async { MainActor.assumeIsolated { done(st, v) } }
         }
     }
 
@@ -572,6 +633,7 @@ struct AmbientControl: View {
 
     private var status: String {
         if !sw.configured { return "ambiente: não configurado" }
+        if sw.calling { return "chamando o Spotify…" }
         if sw.fading { return sw.ambient ? "passando para o ambiente" : "voltando ao espetáculo" }
         if sw.ambient { return "AMBIENTE NO AR · espetáculo " + (sw.showPausedBySwitch ? "pausado" : "mudo") }
         return "espetáculo no ar · transição de \(AmbientSwitch.fmt(sw.seconds)) s"

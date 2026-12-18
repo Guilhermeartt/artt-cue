@@ -155,6 +155,13 @@ public struct GainRamp {
 
 /// Curvas da chave Espetáculo ⇄ Ambiente (potência constante: a soma não afunda no meio).
 public enum Crossfade {
+    /// Onde o espetáculo deve retomar depois de sair do ar: volta o tempo da transição (o trecho que
+    /// tocou descendo), sem passar do ponto em que esta reprodução começou (`floor`).
+    public static func resumePoint(pausedAt: Int64, fade: Int64, floor: Int64) -> Int64 {
+        guard floor <= pausedAt else { return pausedAt } // a timeline mudou: fica onde está
+        return max(0, floor, pausedAt - max(0, fade))
+    }
+
     /// `x`: 0 = só espetáculo, 1 = só ambiente.
     public static func gains(_ x: Double) -> (show: Float, ambient: Float) {
         let c = max(0, min(1, x))

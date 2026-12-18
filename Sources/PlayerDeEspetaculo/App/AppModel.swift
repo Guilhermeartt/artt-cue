@@ -134,6 +134,8 @@ final class AppModel: ObservableObject {
     private var lastActive: [UUID] = []
     /// Clipes mudos pela última troca de pista (para o "tocando agora" não citar a música cortada).
     private(set) var silencedNow: Set<UUID> = []
+    /// Onde começou o trecho que está tocando (play ou salto): o recuo da chave não passa daqui.
+    private var playedFrom: Int64 = 0
     /// Inícios das músicas (ou clipes) em ordem, para "a seguir" no transporte.
     private var upcoming: [(start: Int64, name: String, songID: UUID?)] = []
     /// Extensão de cada música (para saber qual toca e encaixar a fila).
@@ -163,7 +165,14 @@ final class AppModel: ObservableObject {
         ambient.say = { [weak self] t in self?.say(t) }
         ambient.showOutput = { [weak self] in self?.outputID }
         ambient.showIsPlaying = { [weak self] in self?.isPlaying ?? false }
-        ambient.pauseShow = { [weak self] in self?.pause() }
+        ambient.pauseShow = { [weak self] in
+            guard let self else { return }
+            let at = self.engine.position
+            self.pause()
+            // Recua o trecho que tocou descendo: na volta, ele é ouvido de novo, subindo.
+            let t = Crossfade.resumePoint(pausedAt: at, fade: self.project.samples(self.ambient.seconds), floor: self.playedFrom)
+            if t < at { self.seek(toSeconds: self.project.seconds(t), silencing: self.silencedNow) }
+        }
         ambient.resumeShow = { [weak self] in self?.play() }
         engine.install(project: project)
         syncHolds()
@@ -230,6 +239,7 @@ final class AppModel: ObservableObject {
             startEngine()
             guard engine.isRunning else { return }
         }
+        if !isPlaying { playedFrom = clock.position }
         engine.play()
         transport = .playing
         waitingNote = nil
@@ -248,6 +258,7 @@ final class AppModel: ObservableObject {
         let t = project.samples(max(0, s))
         engine.seek(to: t, silencing: clipIDs)
         silencedNow = clipIDs
+        playedFrom = min(t, project.duration)
         noteJump()
         lastActive = []
         clock.position = min(t, project.duration)
