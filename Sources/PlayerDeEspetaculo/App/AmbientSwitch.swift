@@ -39,13 +39,33 @@ enum AmbientSource: Hashable {
     }
 }
 
+/// Andamento da transição, à parte: muda 30 vezes por segundo e só a barrinha precisa redesenhar.
+@MainActor
+final class AmbientProgress: ObservableObject {
+    @Published fileprivate(set) var x: Double = 0
+}
+
 @MainActor
 final class AmbientSwitch: ObservableObject {
     /// Para onde a chave aponta: true = ambiente no ar.
     @Published private(set) var ambient = false
     /// Posição da transição: 0 = só espetáculo, 1 = só ambiente.
-    @Published private(set) var x: Double = 0
+    private(set) var x: Double {
+        get { progress.x }
+        set {
+            progress.x = newValue
+            let f = newValue > 0 && newValue < 1
+            if f != fading { fading = f }
+        }
+    }
+    let progress = AmbientProgress()
+    @Published private(set) var fading = false
     @Published private(set) var source: AmbientSource
+    /// O espetáculo estava tocando e a chave o pausou ao chegar no ambiente: na volta, ele retoma.
+    @Published var showPausedBySwitch = false
+    var showIsPlaying: (() -> Bool)?
+    var pauseShow: (() -> Void)?
+    var resumeShow: (() -> Void)?
     @Published var seconds: Double { didSet { store(seconds, forKey: "ambiente.tempo") } }
     /// Volume do canal secundário quando está no ar (0…1). Só para a fonte "entrada de áudio".
     @Published var level: Double { didSet { store(level, forKey: "ambiente.nivel"); if x > 0 { apply() } } }
@@ -69,6 +89,8 @@ final class AmbientSwitch: ObservableObject {
     private let queue = DispatchQueue(label: "artt-cue.ambiente")
     private var busy = false
     private var lastSent = -1
+    /// Volume do Spotify que chegou enquanto o anterior ainda ia: vai assim que ele terminar.
+    private var pendingLevel: Int?
     private var lastCallbacks = -1
     private var stalled = 0
 
@@ -87,7 +109,6 @@ final class AmbientSwitch: ObservableObject {
     private func store(_ value: Any, forKey key: String) { if persist { UserDefaults.standard.set(value, forKey: key) } }
 
     var configured: Bool { source != .none }
-    var fading: Bool { x > 0 && x < 1 }
 
     var sourceName: String {
         switch source {
@@ -287,8 +308,13 @@ final class AmbientSwitch: ObservableObject {
             if x == 0 { prepareSource() }
         }
         ambient = on
-        say?(on ? "Chave: AMBIENTE (\(sourceName)) em \(Self.fmt(seconds)) s. O espetáculo fica mudo."
+        say?(on ? "Chave: AMBIENTE (\(sourceName)) em \(Self.fmt(seconds)) s. No fim, o espetáculo pausa."
                 : "Chave: ESPETÁCULO em \(Self.fmt(seconds)) s.")
+        if !on && showPausedBySwitch {
+            // Retoma de onde parou, já no começo da subida.
+            showPausedBySwitch = false
+            if showIsPlaying?() == false { resumeShow?() }
+        }
         last = Date()
         if timer == nil {
             let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
@@ -313,7 +339,10 @@ final class AmbientSwitch: ObservableObject {
         x = ambient ? min(1, x + step) : max(0, x - step)
         apply()
         if x == (ambient ? 1 : 0) {
-            if !ambient { finishSource() }
+            if ambient {
+                // Já está mudo: pausa, para o espetáculo não andar enquanto o ambiente toca.
+                if showIsPlaying?() == true { pauseShow?(); showPausedBySwitch = true }
+            } else { finishSource() }
             timer?.invalidate()
             timer = nil
         }
@@ -336,13 +365,18 @@ final class AmbientSwitch: ObservableObject {
     /// Ao entrar no ambiente: se a fonte está com volume audível, esse é o volume cheio; começa do zero.
     private func prepareSource() {
         lastSent = -1
+        pendingLevel = nil
         switch source {
         case .spotify:
             queue.async { [weak self] in
                 let v = Self.spotify("sound volume").flatMap { Double($0) }
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    if let v, v > 5 { self.full = v / 100; self.store(self.full, forKey: "ambiente.volume") }
+                    if let v, v > 5 {
+                        // O Spotify costuma devolver 1 a menos do que recebeu: sem esta folga, o
+                        // volume cairia um pouco a cada ida e volta da chave.
+                        if abs(v - self.full * 100) > 1.5 { self.full = v / 100; self.store(self.full, forKey: "ambiente.volume") }
+                    }
                     else if v == nil {
                         self.problem = "O Spotify não respondeu. Em Ajustes do Sistema › Privacidade e Segurança › Automação, permita que o ARTT Cue controle o Spotify."
                         self.say?(self.problem!)
@@ -363,6 +397,7 @@ final class AmbientSwitch: ObservableObject {
     /// Ao voltar para o espetáculo: o Spotify pausa e o volume dele volta ao que era.
     private func finishSource() {
         let full = self.full
+        pendingLevel = nil
         if case .spotify = source {
             queue.async {
                 _ = Self.spotify(nil, command: "pause")
@@ -375,16 +410,25 @@ final class AmbientSwitch: ObservableObject {
         switch source {
         case .spotify:
             let v = Int((level * 100).rounded())
-            guard v != lastSent, !busy else { return }
-            lastSent = v
-            busy = true
-            queue.async { [weak self] in
-                _ = Self.spotify(nil, command: "set sound volume to \(v)")
-                DispatchQueue.main.async { self?.busy = false }
-            }
+            guard v != lastSent else { pendingLevel = nil; return }
+            if busy { pendingLevel = v } else { sendSpotify(v) }
         case .device(let uid):
             if let id = Self.outputID(uid) { Self.setDeviceVolume(id, Float(level)) }
         case .input, .none: break
+        }
+    }
+
+    private func sendSpotify(_ v: Int) {
+        lastSent = v
+        busy = true
+        queue.async { [weak self] in
+            _ = Self.spotify(nil, command: "set sound volume to \(v)")
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.busy = false
+                // Sem isto, o último passo da transição podia se perder.
+                if let p = self.pendingLevel { self.pendingLevel = nil; if p != v { self.sendSpotify(p) } }
+            }
         }
     }
 
@@ -481,9 +525,10 @@ final class AmbientSwitch: ObservableObject {
 // MARK: - Interface
 
 /// Chave na barra de transporte: uma faixa com os dois lados e um botão que desliza de um para o
-/// outro. O botão acompanha a transição de verdade (a posição é o quanto o som já trocou).
+/// outro. O botão responde na hora ao clique; o andamento do som aparece na barrinha de baixo.
 struct AmbientControl: View {
     @ObservedObject var sw: AmbientSwitch
+    @State private var hover = false
 
     /// Nome curto do lado do ambiente: a fonte escolhida.
     private var ambientLabel: String {
@@ -500,62 +545,133 @@ struct AmbientControl: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 4) {
-                Button { sw.toggle() } label: { track }
-                    .buttonStyle(.plain)
-                    .help("Chave Espetáculo ⇄ Ambiente (⌥⌘A): transição suave entre o canal do espetáculo e o canal secundário (\(sw.sourceName))")
+                Button { sw.toggle() } label: {
+                    AmbientTrack(p: sw.ambient ? 1 : 0, ambientLabel: ambientLabel, hover: hover)
+                        .animation(.spring(response: 0.42, dampingFraction: 0.74), value: sw.ambient)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(AmbientPress())
+                .onHover { h in withAnimation(.easeOut(duration: 0.15)) { hover = h } }
+                .help("Chave Espetáculo ⇄ Ambiente (⌥⌘A): transição suave entre o canal do espetáculo e o canal secundário (\(sw.sourceName))")
                 Button { sw.showSettings = true } label: { Image(systemName: "slider.horizontal.3") }
                     .buttonStyle(.borderless)
                     .help("Canais: configurar o canal secundário (ambiente)")
             }
-            Text(sw.problem ?? status)
-                .font(.system(size: 9))
-                .foregroundStyle(sw.problem == nil ? Color.secondary : Color.orange)
-                .lineLimit(1)
-                .help(sw.problem ?? "")
+            HStack(spacing: 6) {
+                Text(sw.problem ?? status)
+                    .font(.system(size: 9))
+                    .foregroundStyle(sw.problem == nil ? Color.secondary : Color.orange)
+                    .lineLimit(1)
+                    .help(sw.problem ?? "")
+                if sw.fading { AmbientFadeBar(progress: sw.progress, ambient: sw.ambient).transition(.opacity) }
+            }
+            .frame(height: 12)
+            .animation(.easeOut(duration: 0.2), value: sw.fading)
         }
     }
 
     private var status: String {
         if !sw.configured { return "ambiente: não configurado" }
-        if sw.fading { return sw.ambient ? "passando para o ambiente…" : "voltando ao espetáculo…" }
-        return sw.ambient ? "AMBIENTE NO AR · espetáculo mudo" : "espetáculo no ar · transição de \(AmbientSwitch.fmt(sw.seconds)) s"
+        if sw.fading { return sw.ambient ? "passando para o ambiente" : "voltando ao espetáculo" }
+        if sw.ambient { return "AMBIENTE NO AR · espetáculo " + (sw.showPausedBySwitch ? "pausado" : "mudo") }
+        return "espetáculo no ar · transição de \(AmbientSwitch.fmt(sw.seconds)) s"
+    }
+}
+
+/// Quanto do som já trocou.
+struct AmbientFadeBar: View {
+    @ObservedObject var progress: AmbientProgress
+    let ambient: Bool
+
+    var body: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.14))
+                Capsule().fill(AmbientTrack.tint(ambient ? 1 : 0))
+                    .frame(width: g.size.width * (ambient ? progress.x : 1 - progress.x))
+            }
+        }
+        .frame(height: 3)
+    }
+}
+
+/// O clique afunda de leve.
+struct AmbientPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+/// A faixa e o botão, desenhados para uma posição `p` (0 = espetáculo, 1 = ambiente). `p` é animável:
+/// o SwiftUI redesenha a cada quadro, e cor, forma e texto andam juntos.
+struct AmbientTrack: View, Animatable {
+    var p: Double
+    let ambientLabel: String
+    let hover: Bool
+
+    var animatableData: Double {
+        get { p }
+        set { p = newValue }
     }
 
-    private var track: some View {
-        GeometryReader { g in
-            let half = g.size.width / 2
-            let x = CGFloat(sw.x)
-            ZStack(alignment: .leading) {
-                // Trilho
-                Capsule().fill(Color.black.opacity(0.35))
-                Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
-                // Botão que desliza: verde no espetáculo, amarelo no ambiente
-                Capsule()
-                    .fill(Color(red: 0.25 + 0.75 * sw.x, green: 0.78 + 0.07 * sw.x, blue: 0.38 - 0.18 * sw.x))
-                    .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
-                    .padding(2)
-                    .frame(width: half)
-                    .offset(x: x * half)
-                // Os dois lados: o texto do lado ativo fica escuro, sobre o botão
-                HStack(spacing: 0) {
-                    side("theatermasks.fill", "Espetáculo", active: 1 - sw.x).frame(width: half)
-                    side("dot.radiowaves.left.and.right", ambientLabel, active: sw.x).frame(width: half)
-                }
-            }
-            .contentShape(Capsule())
-            .animation(.linear(duration: 0.05), value: sw.x)
+    /// Verde no espetáculo, âmbar no ambiente.
+    static func tint(_ p: Double) -> Color {
+        let t = max(0, min(1, p))
+        return Color(red: 0.24 + 0.75 * t, green: 0.80 - 0.04 * t, blue: 0.42 - 0.24 * t)
+    }
+
+    var body: some View {
+        let knob = AmbientKnob(p: p)
+        ZStack {
+            Capsule().fill(Color.black.opacity(0.4))
+            Capsule().strokeBorder(Color.white.opacity(hover ? 0.28 : 0.14), lineWidth: 1)
+            labels(Color.white.opacity(hover ? 0.75 : 0.55))
+            Self.tint(p)
+                .overlay(LinearGradient(colors: [.white.opacity(0.32), .clear, .black.opacity(0.10)],
+                                        startPoint: .top, endPoint: .bottom))
+                .mask(knob)
+                .shadow(color: Self.tint(p).opacity(0.45), radius: 5)
+                .shadow(color: .black.opacity(0.4), radius: 1.5, y: 1)
+            // O mesmo texto, escuro, só onde o botão está passando.
+            labels(Color.black.opacity(0.85)).mask(knob)
         }
         .frame(height: 24)
     }
 
-    private func side(_ icon: String, _ text: String, active: Double) -> some View {
+    private func labels(_ color: Color) -> some View {
+        HStack(spacing: 0) {
+            side("theatermasks.fill", "Espetáculo")
+            side("dot.radiowaves.left.and.right", ambientLabel)
+        }
+        .foregroundStyle(color)
+    }
+
+    private func side(_ icon: String, _ text: String) -> some View {
         HStack(spacing: 4) {
             Image(systemName: icon).font(.system(size: 9, weight: .bold))
             Text(text).font(.system(size: 10.5, weight: .bold)).lineLimit(1).truncationMode(.tail)
         }
         .padding(.horizontal, 6)
-        // De claro e apagado (lado parado) para escuro e cheio (lado no ar)
-        .foregroundStyle(Color(white: active > 0.5 ? 0.05 : 0.85).opacity(active > 0.5 ? 1 : 0.6))
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// O botão: no caminho a borda da frente sai antes e a de trás vem depois, então ele estica e
+/// recolhe. Quando a mola passa do ponto, ele se aperta contra a ponta da faixa.
+struct AmbientKnob: Shape {
+    let p: Double
+
+    func path(in r: CGRect) -> Path {
+        let t = max(0, min(1, p))
+        let back = pow(t, 1.7) + max(0, p - 1)
+        let front = 1 - pow(1 - t, 1.7) + min(0, p)
+        let half = r.width / 2
+        let x0 = r.minX + CGFloat(back) * half
+        let x1 = r.minX + half + CGFloat(front) * half
+        let box = CGRect(x: x0, y: r.minY, width: x1 - x0, height: r.height).insetBy(dx: 2, dy: 2)
+        return Capsule().path(in: box)
     }
 }
 

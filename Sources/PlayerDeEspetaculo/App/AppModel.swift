@@ -162,6 +162,9 @@ final class AppModel: ObservableObject {
         ambient.engine = engine
         ambient.say = { [weak self] t in self?.say(t) }
         ambient.showOutput = { [weak self] in self?.outputID }
+        ambient.showIsPlaying = { [weak self] in self?.isPlaying ?? false }
+        ambient.pauseShow = { [weak self] in self?.pause() }
+        ambient.resumeShow = { [weak self] in self?.play() }
         engine.install(project: project)
         syncHolds()
         startEngine()
@@ -230,6 +233,9 @@ final class AppModel: ObservableObject {
         engine.play()
         transport = .playing
         waitingNote = nil
+        // Tocar com a chave no ambiente é decisão do operador: a chave não decide mais por ele.
+        ambient.showPausedBySwitch = false
+        if ambient.ambient && !ambient.fading { say("O espetáculo está andando mudo: a chave está no ambiente.") }
     }
 
     func pause() {
@@ -869,6 +875,7 @@ final class AppModel: ObservableObject {
         clock.publishLive()
         cue = nil
         clearExecution()
+        ambient.showPausedBySwitch = false
         projectChanged()
         verifyMedia()
         timeline?.zoomToFit()

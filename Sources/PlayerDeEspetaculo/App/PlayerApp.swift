@@ -84,6 +84,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { MainActor.assumeIsolated { sw.toggle() } }
             } }
         }
+        if args.contains("--rajada") {
+            // Vários quadros da faixa durante o deslizar: <arquivo>.0.png, .1.png…
+            func shoot(_ n: Int) {
+                guard n < 14 else { exit(0) }
+                if let w = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }), let v = w.contentView {
+                    let top = NSRect(x: 0, y: v.isFlipped ? 0 : v.bounds.height - 70, width: v.bounds.width, height: 70)
+                    if let rep = v.bitmapImageRepForCachingDisplay(in: top) {
+                        v.cacheDisplay(in: top, to: rep)
+                        try? rep.representation(using: .png, properties: [:])?.write(to: url.appendingPathExtension("\(n).png"))
+                    }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { shoot(n + 1) }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.65) { shoot(0) }
+        }
         if args.contains("--abrir-canais") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { MainActor.assumeIsolated {
                 guard let sw = self.model?.ambient else { return }
@@ -196,6 +211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
                 @MainActor func report(_ what: String) {
                     let pk = model.engine.takeChannelPeaks()
+                    dragLog(String(format: "   espetáculo %@ em %.2f s", model.isPlaying ? "TOCANDO" : "PAUSADO", model.project.seconds(model.engine.position)))
                     dragLog(String(format: "%@: chave x=%.2f · espetáculo→saída %.3f · ambiente→saída %.3f · chegando %.3f · fila %d · faltas %d · %@",
                                    what, sw.x, pk.show, pk.aux, sw.inputPeak, sw.capture.ring.available,
                                    sw.capture.ring.underruns.load(ordering: .relaxed), sw.problem ?? "pronto"))
