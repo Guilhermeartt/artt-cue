@@ -335,10 +335,15 @@ final class AmbientSwitch: ObservableObject {
         let on = ambient
         say?(on ? "Chave: AMBIENTE (\(sourceName)) em \(Self.fmt(seconds)) s." + (showIsPlaying?() == true ? " No fim, o espetáculo pausa." : "")
                 : "Chave: ESPETÁCULO em \(Self.fmt(seconds)) s.")
-        if !on && showPausedBySwitch {
-            // Retoma de onde parou, já no começo da subida.
+        trace("chave para \(on ? "ambiente" : "espetáculo") · x=\(String(format: "%.2f", x)) · espetáculo \(showIsPlaying?() == true ? "tocando" : "parado") · pausado pela chave: \(showPausedBySwitch ? "sim" : "não")")
+        if !on && x == 1 {
+            // Voltou do ambiente: o espetáculo toca, sempre, já no começo da subida. Não importa quem
+            // o pausou (a chave, o operador ou uma parada do roteiro): a chave o põe no ar.
             showPausedBySwitch = false
-            if showIsPlaying?() == false { resumeShow?() }
+            if showIsPlaying?() == false {
+                resumeShow?()
+                trace("play na volta: " + (showIsPlaying?() == true ? "tocando" : "NÃO COMEÇOU"))
+            }
         }
         last = Date()
         if timer == nil {
@@ -350,7 +355,27 @@ final class AmbientSwitch: ObservableObject {
         }
     }
 
+    /// Registro curto da chave (~/Library/Logs/ARTT Cue/chave.log), para entender depois o que houve.
+    func trace(_ text: String) {
+        log?(text)
+        let now = Date().formatted(.iso8601)
+        Self.traceQueue.async {
+            let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/ARTT Cue")
+            let url = dir.appendingPathComponent("chave.log")
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+            if size > 200_000 { try? FileManager.default.removeItem(at: url) } // não cresce sem fim
+            if !FileManager.default.fileExists(atPath: url.path) { FileManager.default.createFile(atPath: url.path, contents: nil) }
+            guard let h = try? FileHandle(forWritingTo: url) else { return }
+            defer { try? h.close() }
+            _ = try? h.seekToEnd()
+            try? h.write(contentsOf: Data("\(now) \(text)\n".utf8))
+        }
+    }
+    private nonisolated static let traceQueue = DispatchQueue(label: "chave.registro")
+
     private func fail(_ text: String) {
+        trace("aviso: \(text)")
         problem = text
         say?(text)
         log?("recusado: \(text)")
@@ -367,7 +392,11 @@ final class AmbientSwitch: ObservableObject {
             if ambient {
                 // Já está mudo: pausa, para o espetáculo não andar enquanto o ambiente toca.
                 if showIsPlaying?() == true { pauseShow?(); showPausedBySwitch = true }
-            } else { finishSource() }
+                trace("ambiente no ar · espetáculo " + (showPausedBySwitch ? "pausado pela chave" : "já estava parado"))
+            } else {
+                finishSource()
+                trace("espetáculo no ar · " + (showIsPlaying?() == true ? "tocando" : "PARADO"))
+            }
             timer?.invalidate()
             timer = nil
         }

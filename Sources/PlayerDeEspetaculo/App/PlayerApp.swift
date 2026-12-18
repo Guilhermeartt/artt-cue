@@ -35,7 +35,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     @MainActor func note(_ w: String) {
                         sw.readSpotify { st, v in
                             dragLog(String(format: "%@: x=%.2f · espetáculo %@ em %.2f s · Spotify %@, volume %@", w, sw.x,
-                                           model.isPlaying ? "TOCANDO" : "PAUSADO", model.project.seconds(model.engine.position), st, v))
+                                           model.isPlaying ? "TOCANDO" : "PAUSADO", model.project.seconds(model.engine.position), st, v)
+                                    + " · \(model.transport) · motor \(model.engine.isRunning ? "rodando" : "PARADO") · retomar \(sw.showPausedBySwitch)"
+                                    + (model.message.map { " · mensagem: \($0)" } ?? ""))
                         }
                     }
                     func at(_ t: Double, _ body: @escaping @MainActor () -> Void) {
@@ -46,14 +48,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         guard st.contains("paused") || st.contains("stopped") || st.contains("kPSp") || st.contains("kPSS") else {
                             dragLog("o Spotify não está parado: teste não roda"); dragLog("fim"); exit(0)
                         }
+                        model.seek(toSeconds: 30)
                         model.play()
+                        dragLog("play pedido: tocando \(model.isPlaying) · \(model.transport) · clipes \(model.project.clips.count) · mídias pendentes \(model.mediaIssues.count) \(model.message ?? "")")
+                        at(2.5) { note("antes do clique") }
                         at(3) { dragLog(String(format: "clique em %.2f s", model.project.seconds(model.engine.position))); sw.toggle() }
                         at(4.5) { note("no meio da ida") }
                         at(8) { note("no ambiente") }
                         at(9) { sw.toggle() }
                         at(10) { note("no meio da volta") }
                         at(13) { note("de volta") }
-                        at(15) { dragLog("fim"); exit(0) }
+                        // 2: o operador toca e pausa com o ambiente no ar. 3: o espetáculo já estava parado.
+                        at(13.5) { dragLog("— 2: play e pausa com o ambiente no ar"); sw.toggle() }
+                        at(17) { model.togglePlay() }
+                        at(17.5) { model.togglePlay() }
+                        at(18) { note("2 no ambiente"); sw.toggle() }
+                        at(21) { note("2 de volta") }
+                        at(21.5) { dragLog("— 3: espetáculo parado antes da chave"); model.pause() }
+                        at(22) { sw.toggle() }
+                        at(25.5) { note("3 no ambiente"); sw.toggle() }
+                        at(28.5) { note("3 de volta") }
+                        at(29.5) { dragLog("fim"); exit(0) }
                     }
                 }
             }

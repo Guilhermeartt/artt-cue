@@ -173,7 +173,11 @@ final class AppModel: ObservableObject {
             let t = Crossfade.resumePoint(pausedAt: at, fade: self.project.samples(self.ambient.seconds), floor: self.playedFrom)
             if t < at { self.seek(toSeconds: self.project.seconds(t), silencing: self.silencedNow) }
         }
-        ambient.resumeShow = { [weak self] in self?.play() }
+        ambient.resumeShow = { [weak self] in
+            guard let self, !self.project.clips.isEmpty else { return }
+            self.play()
+            if !self.isPlaying { self.ambient.trace("o play foi recusado: \(self.transport) · \(self.message ?? "")") }
+        }
         engine.install(project: project)
         syncHolds()
         startEngine()
@@ -243,7 +247,6 @@ final class AppModel: ObservableObject {
         engine.play()
         transport = .playing
         waitingNote = nil
-        // Tocar com a chave no ambiente é decisão do operador: a chave não decide mais por ele.
         ambient.showPausedBySwitch = false
         if ambient.ambient && !ambient.fading { say("O espetáculo está andando mudo: a chave está no ambiente.") }
     }
