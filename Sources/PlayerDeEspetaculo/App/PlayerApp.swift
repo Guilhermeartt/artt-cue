@@ -11,6 +11,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pendingURLs: [URL] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        // Teste das teclas: não toma a frente da tela nem mexe nos atalhos do macOS.
+        if ProcessInfo.processInfo.environment["PLAYER_TESTE_ZOOM"] != nil {
+            pendingURLs += CommandLine.arguments.dropFirst().filter { $0.hasSuffix(".espetaculo") }.map { URL(fileURLWithPath: $0) }
+            openPendingSoon()
+            return
+        }
+        #endif
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         InputLog.startIfRequested()
