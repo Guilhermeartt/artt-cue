@@ -31,7 +31,7 @@ O nome vem de *cue*, a deixa do teatro: o sinal combinado para a próxima músic
 - **Roteiro do espetáculo** (faixa embaixo das trilhas, ⌥⌘R): anotações no tempo que seguem a timeline como legenda — a atual e a próxima com contagem, também no painel. Cada anotação tem uma **situação** (42 prontas, como Deixa, Posiciona a música, Música direto, Fecha a cortina, Blecaute, 3º sinal; ou as criadas para o espetáculo) e um texto livre, e acompanha a música em que cai. As marcadas com ⏸ (Deixa, Fecha a cortina, Intervalo…) **param a música ali e esperam o operador** — espaço continua; cada anotação pode mudar isso, e Roteiro › Respeitar as paradas liga ou desliga todas. Cria com o botão direito na faixa, duplo clique ou ⌥⌘N, ajusta arrastando, e o roteiro inteiro entra e sai como texto (menu Roteiro).
 - **Controle de navegação externo** (botão giratório Bluetooth): a roda comum anda a timeline na horizontal quando as trilhas cabem na tela; ⌃← / ⌃→ dão zoom; o aperto (⌘ sozinho ou ⌘Espaço) mostra a timeline inteira. Enquanto o app está na frente, o atalho do Spotlight fica desligado e volta ao sair. Pelo Bluetooth, controles como o MINI_KEYBOARD não têm mouse e o giro de fábrica (roda de mouse) não chega ao Mac: reprogramado no próprio controle para **⌃⌥⌘← / ⌃⌥⌘→**, ele anda a timeline com a mesma aceleração da roda, pelo cabo e pelo Bluetooth. Sem reprogramar, **Reprodução › Roda do controle pelo Bluetooth (apertar e girar)** usa o apertar e girar, que manda teclas de volume (pede a permissão Monitoramento de Entrada do macOS e, com o app na frente, não deixa o volume mudar). Para descobrir o que outro controle manda: `--registrar-entrada <arquivo>`.
 - **Projeto levado para outro Mac:** o projeto guarda o caminho de cada música; se ele não existir, o app procura a música pelo nome (e pelo mesmo tamanho) na pasta do projeto e nas subpastas. Basta levar o `.espetaculo` com uma pasta de músicas ao lado e salvar depois de abrir.
-- **Navegação que nunca mexe no som:** rolar, dar zoom, vista geral e "Acompanhar" (a vista segue a agulha, ligado ou desligado só por você).
+- **Navegação que nunca mexe no som:** rolar, dar zoom (teclas + e −, como no Audition), vista geral e "Acompanhar" (a vista segue a agulha, ligado ou desligado só por você).
 - **Importa sessões multitrack do Audition (`.sesx`)** e atualiza o projeto quando a sessão é editada de novo, com relatório do que foi transformado ou não é suportado. Veja a [matriz de compatibilidade](docs/SESX-compatibilidade.md).
 - **Escolha da saída de áudio** (interface, fone, HDMI), com aviso se ela desconectar.
 - **Leve:** áudio em `AVAudioEngine` com mixer próprio em tempo real; relógio e medidores em camadas do Core Animation. Tocando, o app usa cerca de 3–8% de CPU num Mac com Apple Silicon.
@@ -94,6 +94,7 @@ swift run -c release PlayerChecks --relocar <projeto.espetaculo> # abre como o a
 | Botão **Tocar B** | Troca para a música da agulha B (só pela tela, de propósito) |
 | Esc | Limpa a agulha B ou a seleção |
 | ← → ↑ ↓, roda, pinça | Navegam a vista, nunca a reprodução |
+| + / − (ou ⌘= / ⌘−) | Aproximam / afastam a vista, como no Audition |
 | ⌃⌥⌘← / ⌃⌥⌘→ | Andam a vista como a roda (giro de um controle reprogramado) |
 | ⌘L | Leva a vista até a agulha |
 | ⌥⌘F | Tocar a seguir: põe a música selecionada na fila, depois da que toca |
@@ -139,6 +140,7 @@ Sugestões e correções são bem-vindas: abra uma *issue* ou um *pull request*.
 - **Show script lane:** timed cues under the tracks (42 built-in situations such as standby, curtain, blackout, plus your own) that follow the timeline like subtitles; cues marked ⏸ stop the music right there and wait for the operator.
 - Imports and re-syncs **Adobe Audition multitrack sessions (`.sesx`)**, with a compatibility report.
 - **Portable projects:** when a song is not at its saved path (project copied to another Mac), it is found by name and size next to the project.
+- **+ / − keys zoom the timeline** around the playhead, as in Audition; never touches playback.
 - **External knob controllers:** wheel scrolls, ⌃←/⌃→ zoom, ⌃⌥⌘←/→ scroll like the wheel (for knobs reprogrammed to send them, since Bluetooth knobs such as the MINI_KEYBOARD have no mouse).
 - Lightweight: `AVAudioEngine` with a custom real-time mixer; about 3–8% CPU while playing on Apple Silicon.
 

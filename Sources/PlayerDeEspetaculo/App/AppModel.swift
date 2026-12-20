@@ -659,11 +659,14 @@ final class AppModel: ObservableObject {
         case 53: handled = mods.isEmpty && cue != nil
         default: handled = false
         }
-        guard handled else { return event }
+        // + e − sozinhos: zoom, como no Audition. Segurar a tecla repete.
+        let zoom = mods.isEmpty || mods == .shift ? ZoomKeys.factor(for: event.charactersIgnoringModifiers) : nil
+        guard handled || zoom != nil else { return event }
         // Diálogo modal, folha ou campo de texto com foco: as teclas são deles.
         if NSApp.modalWindow != nil { return event }
         guard let w = event.window ?? NSApp.keyWindow, w === timeline?.window, w.attachedSheet == nil else { return event }
         if w.firstResponder is NSText { return event }
+        if let zoom { timeline?.zoom(by: zoom); return nil }
         switch key {
         case 49 where mods == .command:
             // ⌘Espaço: aperto do botão giratório do controle de navegação → Ver tudo.
@@ -1783,3 +1786,66 @@ final class AppModel: ObservableObject {
         }
     }
 }
+
+#if DEBUG
+extension AppModel {
+    /// Teste das teclas + e − (só na compilação de depuração, com PLAYER_TESTE_ZOOM=1): põe os
+    /// eventos na fila do app, como o teclado faria, e confere o zoom, a agulha e o campo de texto.
+    func selfTestZoomKeys() {
+        setvbuf(stdout, nil, _IOLBF, 0)
+        guard let t = timeline, let w = t.window else { print("FALHA sem timeline"); exit(1) }
+        func send(_ ch: String, _ code: UInt16, _ mods: NSEvent.ModifierFlags = [], repeated: Bool = false) {
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: w.windowNumber, context: nil, characters: ch, charactersIgnoringModifiers: ch,
+                                            isARepeat: repeated && type == .keyDown, keyCode: code) { NSApp.postEvent(e, atStart: false) }
+            }
+        }
+        var failures = 0
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 80, height: 22))
+        func expect(_ what: String, _ factor: Double, _ act: @escaping () -> Void) -> (@escaping () -> Void) -> Void {
+            { next in
+                let before = Double(t.pxPerSec), pos = self.clock.position, playing = self.isPlaying
+                let px = t.x(self.project.seconds(pos))
+                act()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    MainActor.assumeIsolated {
+                        let got = Double(t.pxPerSec) / before, moved = abs(t.x(self.project.seconds(pos)) - px)
+                        let ok = abs(got - factor) < 1e-6 && self.clock.position == pos && self.isPlaying == playing && (factor == 1 || moved < 0.5 || t.scrollSec == 0)
+                        if !ok { failures += 1 }
+                        print((ok ? "ok    " : "FALHA ") + what + String(format: ": fator %.4f (esperado %.4f), agulha andou %.2f pt na tela", got, factor, moved))
+                        next()
+                    }
+                }
+            }
+        }
+        t.zoomToFit()
+        w.makeFirstResponder(t)
+        let steps = [
+            expect("+ com ⇧", 1.25) { send("+", 24, .shift) },
+            expect("= sem ⇧", 1.25) { send("=", 24) },
+            expect("− volta", 0.8) { send("-", 27) },
+            expect("− com ⇧ (_)", 0.8) { send("_", 27, .shift) },
+            expect("+ do numérico", 1.25) { send("+", 69, .numericPad) },
+            expect("− do numérico", 0.8) { send("-", 78, .numericPad) },
+            expect("segurar + (4 repetições)", pow(1.25, 5)) { send("=", 24); for _ in 0..<4 { send("=", 24, repeated: true) } },
+            expect("letra não dá zoom", 1) { send("z", 6) },
+            expect("⌥+ não dá zoom", 1) { send("=", 24, .option) },
+            expect("num campo de texto, digita", 1) { w.contentView?.addSubview(field); w.makeFirstResponder(field); send("-", 27); send("+", 24, .shift) },
+        ]
+        func run(_ i: Int) {
+            guard i < steps.count else {
+                let typed = field.stringValue == "-+"
+                if !typed { failures += 1 }
+                print((typed ? "ok    " : "FALHA ") + "texto do campo: \"\(field.stringValue)\"")
+                print("zoom: \(failures) falha(s)")
+                // Sai como um encerramento normal, para o atalho do Spotlight voltar (HotkeyGuard).
+                NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: NSApp)
+                exit(failures == 0 ? 0 : 1)
+            }
+            steps[i]({ run(i + 1) })
+        }
+        run(0)
+    }
+}
+#endif

@@ -752,6 +752,14 @@ do {
     check(b.step(at: 20 * 0.06 + 0.23, sign: 1) == 0.1, "trocar o sentido recomeça devagar")
 }
 
+// Teclas + e − sozinhas: zoom, como no Audition
+do {
+    check(ZoomKeys.factor(for: "+") == 1.25 && ZoomKeys.factor(for: "=") == 1.25, "+ e = aproximam")
+    check(ZoomKeys.factor(for: "-") == 0.8 && ZoomKeys.factor(for: "_") == 0.8, "− afasta, também com ⇧")
+    check(ZoomKeys.factor(for: "+")! * ZoomKeys.factor(for: "-")! == 1, "+ e − são inversos: a vista volta igual")
+    check([nil, "", " ", "0", "e", "++"].allSatisfy { ZoomKeys.factor(for: $0) == nil }, "outras teclas não dão zoom")
+}
+
 // Projeto levado para outro computador: as músicas são achadas ao lado do projeto
 do {
     let fm = FileManager.default

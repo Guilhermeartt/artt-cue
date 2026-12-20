@@ -162,8 +162,8 @@ struct TransportBar: View {
                 HStack(spacing: 10) {
                     Toggle("Acompanhar", isOn: $model.follow).toggleStyle(.checkbox).fixedSize()
                     Button("Mostrar reprodução") { model.showPlayback() }.fixedSize()
-                    Button { model.timeline?.zoom(by: 0.7) } label: { Image(systemName: "minus.magnifyingglass") }
-                    Button { model.timeline?.zoom(by: 1.4) } label: { Image(systemName: "plus.magnifyingglass") }
+                    Button { model.timeline?.zoom(by: 0.7) } label: { Image(systemName: "minus.magnifyingglass") }.help("Afastar (−)")
+                    Button { model.timeline?.zoom(by: 1.4) } label: { Image(systemName: "plus.magnifyingglass") }.help("Aproximar (+)")
                     Button { model.timeline?.zoomToFit() } label: { Image(systemName: "arrow.left.and.right") }.help("Ver tudo")
                 }
                 .controlSize(.small)
@@ -1076,7 +1076,7 @@ struct ShortcutsSheet: View {
             ("Roda ou trackpad", "Rola; roda comum (mouse, botão giratório), ⇧ + roda ou roda sobre a régua rolam na horizontal"),
             ("⌘ ou ⌥ + roda, pinça", "Zoom no ponto do mouse"),
             ("⌃← / ⌃→", "Zoom (controle Bluetooth de navegação; desligue o atalho \"Mover um espaço\" do macOS)"),
-            ("⌘= / ⌘−", "Aproximar / afastar (na agulha, se ela estiver na vista)"),
+            ("+ / −  ·  ⌘= / ⌘−", "Aproximar / afastar, como no Audition (na agulha, se ela estiver na vista); segurar continua. O + vale sem ⇧ e no teclado numérico"),
             ("⌘0", "Ver tudo e ajustar a altura das trilhas"),
             ("⌥⌘P", "Mostrar ou ocultar o painel de andamento (barra da direita)"),
             ("⌘Espaço · apertar o botão giratório", "Ver tudo (no app, o Spotlight fica desligado)"),

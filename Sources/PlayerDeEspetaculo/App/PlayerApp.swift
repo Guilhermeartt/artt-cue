@@ -104,6 +104,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 }
             }
+            if !urls.isEmpty, ProcessInfo.processInfo.environment["PLAYER_TESTE_ZOOM"] != nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { MainActor.assumeIsolated { model.selfTestZoomKeys() } }
+            }
             if !urls.isEmpty, ProcessInfo.processInfo.environment["PLAYER_TESTE_MENUS"] != nil {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                     MainActor.assumeIsolated { model.timeline?.selfTestNotesMenus().forEach { print($0) } }
